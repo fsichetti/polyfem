@@ -129,6 +129,7 @@ namespace polyfem::varform
 			mesh_->is_volume(),
 			args["solver"]["advanced"]["jacobian_threshold"],
 			args["solver"]["advanced"]["check_inversion"],
+			args["solver"]["advanced"]["conservative_max_depth"],
 			args["solver"]["advanced"]["conservative_max_iter"]);
 
 		solve_data_.body_form = std::make_shared<solver::BodyForm>(

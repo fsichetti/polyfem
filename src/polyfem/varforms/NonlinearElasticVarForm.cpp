@@ -913,6 +913,7 @@ namespace polyfem::varform
 			dim, t, space_.space_in_node_to_node,
 			// Elastic form
 			space_.n_bases, *space_.bases, space_.geometry_basis_list(), *primary_assembler_, ass_vals_cache_, mass_ass_vals_cache_, args["solver"]["advanced"]["jacobian_threshold"], check_inversion,
+			args["solver"]["advanced"]["conservative_max_depth"],
 			args["solver"]["advanced"]["conservative_max_iter"],
 			// Body form
 			0, boundary_.boundary_nodes, boundary_.local_boundary,
@@ -979,6 +980,15 @@ namespace polyfem::varform
 			// Boundary-ID periodic constraints
 			mesh_.get(), &boundary_.total_local_boundary,
 			args["boundary_conditions"]["periodic"], /*fe_space_id=*/-1);
+
+		const std::string degenerate_file = args["solver"]["advanced"].value("degenerate_edges", std::string());
+		if (!degenerate_file.empty() && is_conservative(check_inversion))
+		{
+			if (args["space"].value("basis_type", std::string("Lagrange")) != "Bernstein")
+				log_and_throw_error("Degenerate edge metadata requires space.basis_type = Bernstein");
+			solve_data_.elastic_form->load_degenerate_edges(
+				utils::resolve_path(degenerate_file, args.value("root_path", std::string()), false), space_.space_in_node_to_node);
+		}
 
 		for (const auto &form : forms)
 			form->set_output_dir(output_path);
@@ -1408,7 +1418,10 @@ namespace polyfem::varform
 
 		if (args["space"]["advanced"]["count_flipped_els_continuous"])
 		{
-			const auto invalidList = utils::count_invalid(mesh_->dimension(), space_.basis_list(), space_.geometry_basis_list(), sol);
+			const auto invalidList = utils::count_invalid(
+				mesh_->dimension(), space_.basis_list(), space_.geometry_basis_list(), sol,
+				args["solver"]["advanced"]["conservative_max_depth"], nullptr,
+				solve_data_.elastic_form ? solve_data_.elastic_form->degenerate() : nullptr);
 			logger().debug("Flipped elements (cnt {}) : {}", invalidList.size(), invalidList);
 		}
 

@@ -10,6 +10,8 @@
 
 #include <polyfem/basis/Basis.hpp>
 
+#include <polyfem/solver/forms/ElasticForm.hpp>
+
 #include <polyfem/io/MshWriter.hpp>
 #include <polyfem/io/MatrixIO.hpp>
 #include <polyfem/io/Evaluator.hpp>
@@ -26,6 +28,7 @@
 #include <polyfem/time_integrator/ImplicitTimeIntegrator.hpp>
 #include <polyfem/utils/BoundarySampler.hpp>
 #include <polyfem/utils/Jacobian.hpp>
+#include <polyfem/utils/StringUtils.hpp>
 #include <polyfem/utils/MatrixUtils.hpp>
 
 #include <algorithm>
@@ -86,7 +89,8 @@ namespace polyfem::varform
 
 		primary_assembler_ = assembler::AssemblerUtils::make_assembler(formulation);
 		assert(primary_assembler_->name() == formulation);
-		if (args["solver"]["advanced"]["check_inversion"] == "Conservative")
+		const solver::ElementInversionCheck check_inversion = args["solver"]["advanced"]["check_inversion"];
+		if (solver::is_conservative(check_inversion))
 		{
 			if (auto elastic_assembler = std::dynamic_pointer_cast<assembler::ElasticityAssembler>(primary_assembler_))
 				elastic_assembler->set_use_robust_jacobian();
@@ -236,7 +240,19 @@ namespace polyfem::varform
 
 		const auto &current_bases = space_.geometry_basis_list();
 		if (args["space"]["advanced"]["count_flipped_els"])
-			stats.count_flipped_elements(mesh, current_bases);
+		{
+			utils::DegenerateMesh degenerate;
+			const std::string path = args["solver"]["advanced"].value("degenerate_edges", std::string());
+			if (!path.empty())
+			{
+				auto corners = utils::read_degenerate_edges(
+					utils::resolve_path(path, args.value("root_path", std::string()), false),
+					space_.space_in_node_to_node, space_.basis_list());
+				if (!corners.empty())
+					degenerate = utils::make_degenerate_mesh(mesh.dimension(), space_.basis_list(), current_bases, std::move(corners));
+			}
+			stats.count_flipped_elements(mesh, current_bases, &degenerate);
+		}
 
 		const int n_samples = 10;
 		stats.compute_mesh_size(mesh, current_bases, n_samples, args["output"]["advanced"]["curved_mesh_size"]);

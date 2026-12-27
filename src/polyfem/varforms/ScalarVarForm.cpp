@@ -883,6 +883,7 @@ namespace polyfem::varform
 			*primary_assembler_, ass_vals_cache_, 0, 0, mesh_->is_volume(),
 			args["solver"]["advanced"]["jacobian_threshold"],
 			args["solver"]["advanced"]["check_inversion"],
+			args["solver"]["advanced"]["conservative_max_depth"],
 			args["solver"]["advanced"]["conservative_max_iter"]);
 		solve_data_.body_form = std::make_shared<solver::BodyForm>(
 			space_.ndof(), 0, boundary_.boundary_nodes, boundary_.local_boundary,
