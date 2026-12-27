@@ -34,6 +34,7 @@ namespace polyfem::solver
 						   const bool is_volume,
 						   const ElementInversionCheck check,
 						   const double jacobian_threshold,
+						   const unsigned max_depth,
 						   const unsigned max_iter);
 
 		std::string name() const override { return "inversion_check"; }
@@ -70,6 +71,7 @@ namespace polyfem::solver
 		const bool is_volume_;
 		const ElementInversionCheck check_;
 		const double jacobian_threshold_;
+		const unsigned max_depth_;
 		const unsigned max_iter_;
 
 		Eigen::MatrixXd rest_nodes_;

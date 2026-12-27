@@ -104,6 +104,7 @@ namespace polyfem::solver
 		const assembler::AssemblyValsCache &mass_ass_vals_cache,
 		const double jacobian_threshold,
 		const ElementInversionCheck check_inversion,
+		const unsigned conservative_max_depth,
 		const unsigned conservative_max_iter,
 		const json &bernstein_validity,
 
@@ -221,7 +222,7 @@ namespace polyfem::solver
 		{
 			elastic_form = std::make_shared<ElasticForm>(
 				n_bases, bases, geom_bases, assembler, ass_vals_cache,
-				t, dt, is_volume, jacobian_threshold, check_inversion, conservative_max_iter);
+				t, dt, is_volume, jacobian_threshold, check_inversion, conservative_max_depth, conservative_max_iter);
 			forms.push_back(elastic_form);
 		}
 		else
@@ -252,7 +253,7 @@ namespace polyfem::solver
 			if (is_conservative(check_inversion))
 			{
 				inversion_check_form = std::make_shared<InversionCheckForm>(
-					n_bases, bases, geom_bases, is_volume, check_inversion, jacobian_threshold, conservative_max_iter);
+					n_bases, bases, geom_bases, is_volume, check_inversion, jacobian_threshold, conservative_max_depth, conservative_max_iter);
 				forms.push_back(inversion_check_form);
 			}
 			logger().info("JensenAMIPS: line-search inversion check {}", json(check_inversion).get<std::string>());
@@ -297,7 +298,7 @@ namespace polyfem::solver
 			{
 				damping_form = std::make_shared<ElasticForm>(
 					n_bases, bases, geom_bases, *damping_assembler, ass_vals_cache, t, dt, is_volume,
-					0., ElementInversionCheck::Discrete, conservative_max_iter);
+					0., ElementInversionCheck::Discrete, conservative_max_depth, conservative_max_iter);
 				forms.push_back(damping_form);
 			}
 		}

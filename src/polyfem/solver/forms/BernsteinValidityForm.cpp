@@ -1850,7 +1850,7 @@ namespace polyfem::solver
 			int id = -1;
 			{
 				POLYFEM_SCOPED_TIMER("final static check", time);
-				std::tie(valid, id, std::ignore) = utils::is_valid(dim_, bases_, geom_bases_, last_x_, 0, 1'000'000, nullptr, degenerate_);
+				std::tie(valid, id, std::ignore) = utils::is_valid(dim_, bases_, geom_bases_, last_x_, 0, utils::conservative_default_max_depth, nullptr, degenerate_);
 			}
 			logger().info("Bernstein validity form: final static check (MiSo) {} (element {}, {:.3f}s); min b/J0 = {:g}",
 						  valid ? "passed" : "FAILED", id, time, min_relative_coefficient(last_x_));

@@ -15,9 +15,10 @@ namespace polyfem::solver
 										   const bool is_volume,
 										   const ElementInversionCheck check,
 										   const double jacobian_threshold,
+										   const unsigned max_depth,
 										   const unsigned max_iter)
 		: n_bases_(n_bases), bases_(bases), geom_bases_(geom_bases), is_volume_(is_volume), check_(check),
-		  jacobian_threshold_(jacobian_threshold), max_iter_(max_iter)
+		  jacobian_threshold_(jacobian_threshold), max_depth_(max_depth), max_iter_(max_iter)
 	{
 		if (!is_conservative(check_))
 			log_and_throw_error("InversionCheckForm needs a conservative check, not \"Discrete\"");
@@ -36,7 +37,7 @@ namespace polyfem::solver
 			return;
 		const auto [isvalid, id, tree] = is_valid(
 			dim(), bases_, geom_bases_, Eigen::VectorXd::Zero(n_bases_ * dim()),
-			jacobian_threshold_, max_iter_, &rest_nodes_, degenerate_.get());
+			jacobian_threshold_, max_depth_, &rest_nodes_, degenerate_.get());
 		if (!isvalid)
 			log_and_throw_error("Initial state has inverted elements (element {})!", id);
 		rest_validated_ = true;
@@ -57,7 +58,7 @@ namespace polyfem::solver
 		{
 			POLYFEM_SCOPED_TIMER("Static Jacobian Check", check_time);
 			std::tie(isvalid, id, witness) = is_valid(
-				dim(), bases_, geom_bases_, x1, jacobian_threshold_, max_iter_, &rest_nodes_, degenerate_.get());
+				dim(), bases_, geom_bases_, x1, jacobian_threshold_, max_depth_, &rest_nodes_, degenerate_.get());
 		}
 		check_time_ += check_time;
 		++check_calls_;
@@ -87,7 +88,7 @@ namespace polyfem::solver
 		{
 			POLYFEM_SCOPED_TIMER("Transient Jacobian Check", check_time);
 			std::tie(step, id, invalid_step, tree) = max_time_step(
-				dim(), bases_, geom_bases_, x0, x1, precision, jacobian_threshold_, max_iter_, &rest_nodes_, degenerate_.get());
+				dim(), bases_, geom_bases_, x0, x1, precision, jacobian_threshold_, max_depth_, max_iter_, &rest_nodes_, degenerate_.get());
 		}
 		check_time_ += check_time;
 		++check_calls_;
@@ -109,7 +110,7 @@ namespace polyfem::solver
 		// Whole configurations (the augmented Lagrangian solver's projections).
 		validate_rest();
 		const auto [isvalid, id, tree] = is_valid(
-			dim(), bases_, geom_bases_, x1, jacobian_threshold_, max_iter_, &rest_nodes_, degenerate_.get());
+			dim(), bases_, geom_bases_, x1, jacobian_threshold_, max_depth_, &rest_nodes_, degenerate_.get());
 		return isvalid;
 	}
 

@@ -1013,6 +1013,7 @@ namespace polyfem::varform
 			dim, t, space_.space_in_node_to_node,
 			// Elastic form
 			space_.n_bases, *space_.bases, space_.geometry_basis_list(), *primary_assembler_, ass_vals_cache_, mass_ass_vals_cache_, args["solver"]["advanced"]["jacobian_threshold"], check_inversion,
+			args["solver"]["advanced"]["conservative_max_depth"],
 			args["solver"]["advanced"]["conservative_max_iter"], args["solver"]["advanced"]["bernstein_validity"],
 			// Body form
 			0, boundary_.boundary_nodes, boundary_.local_boundary,
@@ -1582,7 +1583,7 @@ namespace polyfem::varform
 		{
 			const auto invalidList = utils::count_invalid(
 				mesh_->dimension(), space_.basis_list(), space_.geometry_basis_list(), sol,
-				args["solver"]["advanced"]["conservative_max_iter"], nullptr,
+				args["solver"]["advanced"]["conservative_max_depth"], nullptr,
 				solve_data_.elastic_form ? solve_data_.elastic_form->degenerate() : solve_data_.degenerate_mesh.get());
 			logger().debug("Flipped elements (cnt {}) : {}", invalidList.size(), invalidList);
 		}

@@ -177,11 +177,21 @@ namespace polyfem::utils
 	/// @brief Data for the degenerate conservative checks.
 	///
 	/// When these are given, every element is checked with the degenerate
-	/// solvers (P3, Bernstein control points, the corner of a marked element
-	/// excluded through its degenerate state, det J sampled at the points of
-	/// polyfem's interior quadrature rule of order
-	/// miso::degenerate_quadrature_order), whether marked or not, so that all
-	/// elements are treated the same way.
+	/// checks (P3, Bernstein control points, det J compared with 0, the known
+	/// zero of a marked element's corner declared to the search, which never
+	/// samples that corner and certifies det J > 0 on the rest of the element;
+	/// det J sampled by the energy at the points of polyfem's interior
+	/// quadrature rule of order degenerate_quadrature_order), whether marked or
+	/// not, so that all elements are treated the same way: an unmarked element
+	/// goes through the same search with no known zero.
+	///
+	/// The solver entry points (is_valid, count_invalid, max_time_step) read
+	/// the displacement of each control point from its dof, require the
+	/// collapse to hold in it (a collapsed control point has exactly the
+	/// displacement of its corner, else they throw), and accept only the
+	/// threshold 0, since det J vanishes at a collapsed corner. The witness of
+	/// an inversion is a point of the element other than a marked corner,
+	/// refined towards with witness_tree() as for the plain checks.
 	struct DegenerateMesh
 	{
 		int dim = 0;
@@ -214,9 +224,11 @@ namespace polyfem::utils
 		const std::vector<basis::ElementBases> &gbases,
 		std::vector<DegenerateCorner> corners);
 
-	/// @brief The quadrature rule the degenerate checks sample at, as
-	/// polyfem builds it, after checking that it is the one they were
-	/// generated with.
+	/// @brief Order of the interior quadrature rule the degenerate checks use.
+	constexpr int degenerate_quadrature_order = 4;
+
+	/// @brief The interior quadrature rule of order degenerate_quadrature_order,
+	/// as polyfem builds it; its weights must be positive.
 	quadrature::Quadrature degenerate_quadrature(const int dim);
 
 	/// @brief One element's control points, as the conservative checks see
@@ -250,9 +262,9 @@ namespace polyfem::utils
 	/// @brief Jacobian determinant of one element's map at reference points
 	/// @p uv, for the elastic energy under a conservative check.
 	///
-	/// It is evaluated with the generated expression the checks use (JacEval),
-	/// in interval arithmetic, on the same inputs: the rest positions and the
-	/// displacements of the control points, separately. The interval therefore
+	/// It is evaluated on the polynomial the checks certify (miso2, Bernstein
+	/// form), in interval arithmetic, on the same inputs: the rest positions and
+	/// the displacements of the control points, separately. The interval therefore
 	/// provably contains the true value, and if the check accepted this
 	/// configuration the true value is positive, so the part of the interval
 	/// below zero is discarded: each entry is the midpoint of [max(lo, 0), hi],
@@ -268,8 +280,7 @@ namespace polyfem::utils
 
 	/// @brief robust_evaluate_jacobian() for the degenerate checks: the map is
 	/// given by Bernstein coefficients of order 3, rest in [rest_lo, rest_hi]
-	/// plus @p disp, and det J is evaluated with the expression those checks
-	/// use (JacEval_P3*Bernstein).
+	/// plus @p disp.
 	Eigen::VectorXd robust_evaluate_jacobian_bernstein(
 		const Eigen::MatrixXd &rest_lo,
 		const Eigen::MatrixXd &rest_hi,
@@ -279,38 +290,54 @@ namespace polyfem::utils
 	/// @brief Control points of a DegenerateMesh element, for the energy.
 	ElementControlPoints degenerate_control_points(const DegenerateMesh &mesh, const int e);
 
+	/// @brief Default cap on the subdivision depth of the conservative checks,
+	/// in Maubach rounds (miso2's Parameters::maxDepth: a box this deep has had
+	/// every edge halved that many times; at most 52). A search that reaches it
+	/// gives up on the box, which counts as a violation.
+	constexpr unsigned conservative_default_max_depth = 40;
+	/// Default iteration cap of the continuous check: the boxes one element's search may
+	/// pop (miso2's Parameters::maxIterations) before it gives up, 0 for no cap. The static
+	/// check (solve) is bounded by the depth cap and by memory instead.
+	constexpr unsigned conservative_default_max_iter = 100000;
+
+	/// @brief Elements whose validity is not certified in configuration @p u
+	/// (det J <= 0 somewhere, or the search gave up). Diagnostics only.
 	/// @param rest Rest positions from rest_nodes(); computed here if null.
 	std::vector<int> count_invalid(
 		const int dim,
 		const std::vector<basis::ElementBases> &bases,
 		const std::vector<basis::ElementBases> &gbases,
 		const Eigen::VectorXd &u,
-		const unsigned max_iter = 1'000'000,
+		const unsigned max_depth = conservative_default_max_depth,
 		const Eigen::MatrixXd *rest = nullptr,
 		const DegenerateMesh *degenerate = nullptr);
 
-	/// @brief Certify that no element of configuration @p u is inverted.
-	/// @return (valid, id of the first invalid element or -1, witness tree).
-	///         The tree is the subdivision path to where the violation was
-	///         found inside that element, in the same child numbering as the
-	///         quadrature refinement; it is empty for P1 (constant Jacobian,
-	///         nothing to localize), or when the violation is already visible
-	///         at the element's corners. When the solver gives up, the element
-	///         counts as invalid and the tree is the path to the deepest box it
-	///         could not decide.
+	/// @brief Certify that no element of configuration @p u is inverted
+	/// (det J > @p threshold everywhere on every element).
+	/// @return (valid, id of the lowest invalid element or -1, witness tree).
+	///         The tree is the path, in the same child numbering as the
+	///         quadrature refinement, to the leaf that has the certified
+	///         violation as a vertex (witness_tree()); it is empty for P1
+	///         (constant Jacobian, nothing to localize), or when the violation
+	///         is at a corner of the element. When the search gives up (depth
+	///         cap), the element counts as invalid and the tree points at the
+	///         deepest box it could not decide.
+	/// @param max_depth Depth cap, see conservative_default_max_depth.
 	/// @param rest Rest positions from rest_nodes(); computed here if null.
 	/// @param degenerate If given, use the degenerate checks (DegenerateMesh)
-	///        for every element; @p rest is then unused.
+	///        for every element; @p rest is then unused, and @p threshold must
+	///        be 0.
 	std::tuple<bool, int, Tree> is_valid(
 		const int dim,
 		const std::vector<basis::ElementBases> &bases,
 		const std::vector<basis::ElementBases> &gbases,
 		const Eigen::VectorXd &u,
 		const double threshold = 0,
-		const unsigned max_iter = 1'000'000,
+		const unsigned max_depth = conservative_default_max_depth,
 		const Eigen::MatrixXd *rest = nullptr,
 		const DegenerateMesh *degenerate = nullptr);
 
+	/// The status of check_cubic_tet_static().
 	enum class StaticJacobianStatus
 	{
 		Valid,
@@ -318,11 +345,29 @@ namespace polyfem::utils
 		Inconclusive,
 	};
 
-	/// Run the production MISO static check on one cubic tetrahedron. Rows are
-	/// Lagrange node samples in the order returned by autogen::p_nodes_3d(3).
+	/// @brief The static check of is_valid() on one cubic tetrahedron (for tools).
+	/// @param rest Rest positions of the 20 Lagrange nodes, in the order of
+	///        autogen::p_nodes_3d(3), one row per node.
+	/// @param displacement Displacements of the same nodes.
+	/// @param threshold As in is_valid().
+	/// @param max_iter Unused: miso2's static search is bounded by the depth cap
+	///        conservative_default_max_depth and its memory cap instead.
+	/// @return The status (Inconclusive when the search gave up) and the witness
+	///         tree as in is_valid().
 	std::pair<StaticJacobianStatus, Tree> check_cubic_tet_static(
 		const Eigen::MatrixXd &rest, const Eigen::MatrixXd &displacement,
 		double threshold, unsigned max_iter);
+
+	/// @brief The refinement path to a point of the reference simplex: the
+	/// Tree whose single path descends the uniform refinement (child_nodes,
+	/// scheme Uniform) choosing at each level the child containing @p point
+	/// (the lowest index on a shared face), as deep as the point's coordinates
+	/// have binary digits, so that the point is a vertex of the leaf reached.
+	/// The witnesses of the checks are vertices of miso2's bisection boxes,
+	/// hence dyadic, and the corner quadrature on that leaf samples them.
+	/// Empty for a corner of the element, for a point outside it, or for a
+	/// non-dyadic point (then the path stops after 52 levels).
+	Tree witness_tree(const int dim, const Eigen::RowVectorXd &point);
 
 	/// @brief Rest positions of every element's control points: the nodes of
 	/// order max(displacement, geometry), mapped by the geometry. Compute it
@@ -346,6 +391,15 @@ namespace polyfem::utils
 	/// one representable value, u2 by two), so the certificate also covers the
 	/// correctly rounded configuration the solver takes after capping the
 	/// step, not just the exact segment.
+	/// @return (step, id of the element that caps it or -1, time at which that
+	///         element is certified inverted, witness tree as in is_valid()).
+	///         step is 1 when the whole step is certified; it is certified for
+	///         every fraction below it, and lies within @p precision of the
+	///         inversion time unless the search gave up.
+	/// @param precision Width allowed for the bracket around the first
+	///        inversion time (miso2's Parameters::gap).
+	/// @param max_depth Depth cap, see conservative_default_max_depth.
+	/// @param max_iter Iteration cap of each element's search, see conservative_default_max_iter.
 	/// @param rest Rest positions from rest_nodes(); computed here if null.
 	/// @param degenerate As in is_valid().
 	std::tuple<double, int, double, Tree> max_time_step(
@@ -356,7 +410,8 @@ namespace polyfem::utils
 		const Eigen::VectorXd &u2,
 		double precision = .25,
 		double threshold = 0,
-		const unsigned max_iter = 1'000'000,
+		const unsigned max_depth = conservative_default_max_depth,
+		const unsigned max_iter = conservative_default_max_iter,
 		const Eigen::MatrixXd *rest = nullptr,
 		const DegenerateMesh *degenerate = nullptr);
 

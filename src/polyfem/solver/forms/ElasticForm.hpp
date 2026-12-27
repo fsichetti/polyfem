@@ -67,18 +67,20 @@ namespace polyfem::solver
 					const bool is_volume,
 					const double jacobian_threshold = 0.,
 					const ElementInversionCheck check_inversion = ElementInversionCheck::Discrete,
-					const unsigned conservative_max_iter = 100000);
+					const unsigned conservative_max_depth = utils::conservative_default_max_depth,
+					const unsigned conservative_max_iter = utils::conservative_default_max_iter);
 
 		std::string name() const override { return "elastic"; }
 		std::string energy_name() const override { return assembler_.name(); }
 
 		/// @brief Allow known zeros of det J at element corners (see
 		/// utils::read_degenerate_edges for the file format). Requires a
-		/// conservative check and cubic Bernstein elements. Once a file with at
-		/// least one edge is loaded, every element is checked with the
-		/// degenerate solvers and integrated with an interior quadrature rule
-		/// of positive weights (utils::degenerate_quadrature), refined along
-		/// the checks' subdivisions. Call before the first solve.
+		/// conservative check with threshold 0 and cubic Bernstein elements. Once
+		/// a file with at least one edge is loaded, every element is checked with
+		/// the zeros of det J at its collapsed corners declared to the search and
+		/// integrated with an interior quadrature rule of positive weights
+		/// (utils::degenerate_quadrature), refined along the checks' subdivisions.
+		/// Call before the first solve.
 		/// @param input_to_node input mesh point row to polyfem node
 		void load_degenerate_edges(const std::string &path, const Eigen::VectorXi &input_to_node);
 
@@ -188,6 +190,7 @@ namespace polyfem::solver
 		double t_;
 		const double jacobian_threshold_;
 		const ElementInversionCheck check_inversion_;
+		const unsigned conservative_max_depth_;
 		const unsigned conservative_max_iter_;
 		const double dt_;
 		const bool is_volume_;

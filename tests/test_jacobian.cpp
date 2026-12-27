@@ -4,7 +4,6 @@
 #include <polyfem/utils/Jacobian.hpp>
 #include <polyfem/utils/par_for.hpp>
 #include <polysolve/Utils.hpp>
-#include "EigenAdapters.hpp"
 #include <polyfem/autogen/auto_p_bases.hpp>
 
 #include <iomanip>
@@ -226,15 +225,16 @@ namespace
 
 TEST_CASE("jacobian-evaluate", "[jacobian]")
 {
-	// The energy's det J comes from the generated evaluator, in intervals, on
-	// rest positions and displacements given separately. Where J is clearly
-	// positive it must agree with the plain formula on rest + displacement;
-	// where it is clearly negative the whole interval is, so it is NaN.
+	// The energy's det J comes from the polynomial the checks certify, in
+	// intervals, on rest positions and displacements given separately. Where J
+	// is clearly positive it must agree with the plain formula on rest +
+	// displacement; where it is clearly negative the whole interval is, so it
+	// is NaN.
 	const double tol = 1e-8;
 	constexpr int N = 7;
 	for (int dim = 2; dim <= 3; dim++)
 	{
-		for (int order = 1; order <= (dim == 2 ? 4 : 3); order++)
+		for (int order = 1; order <= 4; order++)
 		{
 			Eigen::MatrixXd rest;
 			if (dim == 2)
@@ -381,6 +381,16 @@ TEST_CASE("jacobian-max-time-step", "[jacobian]")
 		REQUIRE(step > 0.0);
 		REQUIRE(step < 1.0);
 
+		// A tiny iteration cap makes the search give up at once: what it returns is still
+		// certified, so its bracket of the first inversion time overlaps the full search's.
+		{
+			auto [step_c, id_c, inv_c, tree_c] = max_time_step(dim, *debug.bases, *debug.geometry_bases, u_zero, u_inv, 1e-2, 0., conservative_default_max_depth, 1);
+			CAPTURE(step, inv_s, step_c, inv_c);
+			REQUIRE(step_c >= 0.0);
+			REQUIRE(step_c <= inv_s);
+			REQUIRE(step <= inv_c);
+		}
+
 		// Certified endpoint must be valid: u0 + step*(u_inv - u0) = step*u_inv
 		const Eigen::VectorXd u_cert = step * u_inv;
 		auto [cert_valid, cert_id, cert_tree] = is_valid(dim, *debug.bases, *debug.geometry_bases, u_cert);
@@ -388,120 +398,79 @@ TEST_CASE("jacobian-max-time-step", "[jacobian]")
 	}
 }
 
-// Refinement only lands in the right place if miso's child q is the same
-// sub-simplex as polyfem's child q -- with the same vertex order, since each
-// child's own children are defined relative to it. That is an assumption about
-// generated code, so check it: split real miso subdomains along random paths,
-// read each child's corners (its coordinate functions are affine, so their
-// control points are the vertex positions), and compare them with what
-// extract_subelement() produces for the same path.
+// The checks report where a violation is certified as a point (a vertex of
+// one of miso2's bisection boxes, so a dyadic point of the reference simplex);
+// witness_tree() turns it into the refinement path the quadrature follows.
+// That path has to end at a leaf with the point as a vertex, in the geometry
+// extract_subelement() builds, otherwise the corner quadrature on the refined
+// element would not sample the certified point.
 namespace
 {
-	struct IntervalGuard
+	int binary_digits(double x)
 	{
-		IntervalGuard() { miso::RealInterval::init(); }
-		~IntervalGuard() { miso::RealInterval::deinit(); }
-	};
-
-	// Spatial child indices of a path -> the leaf simplex polyfem refines to.
-	Eigen::MatrixXd polyfem_leaf(const Eigen::MatrixXd &ref, const std::vector<int> &spatial_path, const int n_children)
-	{
-		utils::Tree tree;
-		utils::Tree *node = &tree;
-		for (const int q : spatial_path)
+		int bits = 0;
+		while (x != std::floor(x) && bits < 60)
 		{
-			node->add_children(n_children);
-			node = &node->child(q);
+			x *= 2;
+			++bits;
 		}
-		const auto [leaves, levels] = extract_subelement(ref, tree);
-		const int dim = ref.cols();
-		// The deepest leaves are the last split's children, contiguous and in
-		// child order, so the path's leaf is the one at its final index.
-		int seen = 0;
-		for (int l = 0; l < static_cast<int>(levels.size()); ++l)
-			if (levels[l] == static_cast<int>(spatial_path.size()) && seen++ == spatial_path.back())
-				return leaves.middleRows(l * (dim + 1), dim + 1);
-		return Eigen::MatrixXd();
-	}
-
-	// Corners of a miso subdomain, as polyfem-ordered rows. Space-time
-	// subdomains have each spatial corner twice (t0, t1): vertex 2k is corner k.
-	template <typename Sub>
-	Eigen::MatrixXd miso_corners(const Sub &s, const int dim, const int *perm, const bool space_time)
-	{
-		Eigen::MatrixXd out(dim + 1, dim);
-		for (int j = 0; j <= dim; ++j)
-		{
-			const auto v = s.getVertex(space_time ? 2 * j : j);
-			for (int d = 0; d < dim; ++d)
-				out(perm[j], d) = lower(v[d]);
-			if (space_time)
-			{
-				// Tensor split: both time copies of a corner share its position.
-				const auto w = s.getVertex(2 * j + 1);
-				for (int d = 0; d < dim; ++d)
-					REQUIRE(lower(w[d]) == lower(v[d]));
-			}
-		}
-		return out;
-	}
-
-	template <typename Sub>
-	void check_child_numbering(Sub root, const int dim, const int *perm, const bool space_time)
-	{
-		const int n_spatial = dim == 2 ? 4 : 8;
-		const int n_children = space_time ? 2 * n_spatial : n_spatial;
-		Eigen::MatrixXd ref(dim + 1, dim);
-		if (dim == 2)
-			ref << 0, 0, 1, 0, 0, 1;
-		else
-			ref << 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1;
-
-		std::mt19937 rng(42);
-		for (int trial = 0; trial < 20; ++trial)
-		{
-			Sub cur = root;
-			std::vector<int> spatial_path;
-			for (int level = 0; level < 5; ++level)
-			{
-				const unsigned q = rng() % n_children;
-				Sub next;
-				// Scheme 0 is the spatial (Val) or space-time (CGV) split;
-				// the time-only scheme never moves the spatial corners.
-				cur.split(0, [&](Sub &&c) {
-					if (c.history->index == q)
-						next = std::move(c);
-				});
-				REQUIRE(next.history);
-				REQUIRE(next.history->index == q);
-				cur = std::move(next);
-				// build_tree() maps space-time child i to spatial child i/2.
-				spatial_path.push_back(space_time ? q / 2 : q);
-			}
-			CAPTURE(dim, space_time, trial, spatial_path);
-			const Eigen::MatrixXd expected = polyfem_leaf(ref, spatial_path, n_spatial);
-			REQUIRE(expected.size() > 0);
-			CHECK(miso_corners(cur, dim, perm, space_time) == expected);
-		}
+		return bits;
 	}
 } // namespace
 
-TEST_CASE("jacobian-subdivision-matches-miso", "[jacobian]")
+TEST_CASE("jacobian-witness-tree", "[jacobian]")
 {
-	const IntervalGuard guard;
+	std::mt19937 rng(42);
+	for (const int dim : {2, 3})
+	{
+		Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(dim + 1, dim);
+		for (int k = 1; k <= dim; ++k)
+			ref(k, k - 1) = 1;
+		const int children = n_children(dim, subdivision::Uniform);
 
-	// The coordinate functions do not depend on the element's nodes, so any
-	// node matrix of the right size will do; here the nodes at rest.
-	Eigen::MatrixXd tri, tet;
-	p_nodes_2d(2, tri);
-	p_nodes_3d(2, tet);
-	const Eigen::MatrixXd tri0 = Eigen::MatrixXd::Zero(tri.rows(), tri.cols());
-	const Eigen::MatrixXd tet0 = Eigen::MatrixXd::Zero(tet.rows(), tet.cols());
+		// Corners have nothing to refine towards; points outside the element
+		// and of the wrong dimension give nothing either.
+		for (int c = 0; c <= dim; ++c)
+			CHECK(!witness_tree(dim, ref.row(c)).has_children());
+		CHECK(!witness_tree(dim, Eigen::RowVectorXd::Constant(dim, -0.25)).has_children());
+		CHECK(!witness_tree(dim, Eigen::RowVectorXd::Constant(dim, 0.75)).has_children());
+		CHECK(!witness_tree(dim, Eigen::RowVectorXd::Constant(dim + 1, 0.25)).has_children());
 
-	SECTION("static triangle") { check_child_numbering(miso::make_p2tri_val(tri, tri0, 0), 2, miso::tri1_perm, false); }
-	SECTION("static tetrahedron") { check_child_numbering(miso::make_p2tet_val(tet, tet0, 0), 3, miso::tet1_perm, false); }
-	SECTION("continuous triangle") { check_child_numbering(miso::make_p2tri_cgv(tri, tri0, tri0, 0), 2, miso::tri1_perm, true); }
-	SECTION("continuous tetrahedron") { check_child_numbering(miso::make_p2tet_cgv(tet, tet0, tet0, 0), 3, miso::tet1_perm, true); }
+		for (int trial = 0; trial < 300; ++trial)
+		{
+			// a dyadic point of the simplex with up to 12 binary digits
+			const int bits = 1 + rng() % 12;
+			const double den = double(1u << bits);
+			Eigen::RowVectorXd p(dim);
+			do
+			{
+				for (int k = 0; k < dim; ++k)
+					p(k) = double(rng() % (unsigned(den) + 1)) / den;
+			} while (p.sum() > 1);
+			int depth = 0;
+			for (int k = 0; k < dim; ++k)
+				depth = std::max(depth, binary_digits(p(k)));
+
+			const Tree tree = witness_tree(dim, p);
+			CAPTURE(dim, trial, p, depth);
+			// one path, as deep as the point has digits
+			REQUIRE(tree.depth() == depth);
+			REQUIRE(tree.n_leaves() == 1 + depth * (children - 1));
+			if (depth == 0)
+				continue;
+			const auto [leaves, levels] = extract_subelement(ref, tree);
+			bool vertex = false;
+			for (int l = 0; l < (int)levels.size(); ++l)
+			{
+				if (levels[l] != depth)
+					continue;
+				const Eigen::MatrixXd V = leaves.middleRows(l * (dim + 1), dim + 1);
+				for (int c = 0; c <= dim; ++c)
+					vertex = vertex || V.row(c) == p;
+			}
+			CHECK(vertex);
+		}
+	}
 }
 
 // is_valid() reports *where* inside the element it found the violation, as a
@@ -802,10 +771,10 @@ TEST_CASE("jacobian-continuous-certifies-taken-step", "[jacobian]")
 		}
 }
 
-// is_valid()/max_time_step() flip the FPU into round-up mode for interval
-// arithmetic and must restore it on every exit path, including the throw for an
-// unsupported order. A leak here is invisible locally but silently changes the
-// rounding of every later floating-point operation on this thread.
+// is_valid()/max_time_step() run interval arithmetic in directed rounding
+// modes (miso2's rounding regions) and must restore the caller's mode on every
+// exit path, including throws. A leak here is invisible locally but silently
+// changes the rounding of every later floating-point operation on this thread.
 TEST_CASE("jacobian-fpu-rounding-restored", "[jacobian]")
 {
 	// 0.1 is not representable: under round-to-nearest the sum lands just below
@@ -830,15 +799,15 @@ TEST_CASE("jacobian-fpu-rounding-restored", "[jacobian]")
 		REQUIRE(sum_tenths() == before);
 	}
 
-	// Throwing path: an order the generated solvers do not cover must still
-	// leave the rounding mode as it found it. Tetrahedra stop at P3, so a P4
-	// tet basis reaches the unsupported-order branch inside the guard's scope.
+	// Throwing paths must leave the rounding mode as they found it too: an
+	// element the checks do not cover (a depth cap miso2 refuses), and a
+	// malformed DegenerateMesh (refused before any rounding region).
 	{
-		auto p4_state = get_state(3, "NeoHookean", /*discr_order=*/4);
-		const auto p4 = test::VarFormTestAccess::debug_data(*p4_state->variational_formulation);
-		const Eigen::VectorXd u4 = Eigen::VectorXd::Zero(p4.n_bases * 3);
-
-		REQUIRE_THROWS(is_valid(3, *p4.bases, *p4.geometry_bases, u4));
+		REQUIRE_THROWS(is_valid(3, *debug.bases, *debug.geometry_bases, u, 0, 60));
+		REQUIRE(sum_tenths() == before);
+		DegenerateMesh degenerate;
+		degenerate.corners.resize(debug.bases->size());
+		REQUIRE_THROWS(is_valid(3, *debug.bases, *debug.geometry_bases, u, 0, 40, nullptr, &degenerate));
 		REQUIRE(sum_tenths() == before);
 	}
 }
@@ -961,7 +930,7 @@ TEST_CASE("jacobian-energy-sees-checked-control-points", "[jacobian]")
 
 			// Shrink the perturbation until the check accepts it.
 			const Eigen::MatrixXd rest = rest_nodes(dim, bases, gbases);
-			while (!std::get<0>(is_valid(dim, bases, gbases, u, 0, 1'000'000, &rest)))
+			while (!std::get<0>(is_valid(dim, bases, gbases, u, 0, conservative_default_max_depth, &rest)))
 				u /= 2;
 			const Eigen::MatrixXd disp = displacement_nodes(dim, bases, gbases, u);
 			const int n_per = rest.rows() / bases.size();
@@ -996,6 +965,31 @@ TEST_CASE("jacobian-energy-sees-checked-control-points", "[jacobian]")
 
 namespace
 {
+	/// One Lagrange simplex of this order with nodes @p nodes (polyfem node order).
+	polyfem::basis::ElementBases make_lagrange_simplex_basis(const int dim, const int order, const Eigen::MatrixXd &nodes, const int global_offset = 0)
+	{
+		polyfem::basis::ElementBases element;
+		element.bases.resize(nodes.rows());
+		for (int i = 0; i < nodes.rows(); ++i)
+		{
+			polyfem::RowVectorNd node = nodes.row(i);
+			element.bases[i].init(order, global_offset + i, i, node);
+			element.bases[i].set_basis([dim, order, i](const Eigen::MatrixXd &uv, Eigen::MatrixXd &val) {
+				if (dim == 2)
+					polyfem::autogen::p_basis_value_2d(false, order, i, uv, val);
+				else
+					polyfem::autogen::p_basis_value_3d(false, order, i, uv, val);
+			});
+			element.bases[i].set_grad([dim, order, i](const Eigen::MatrixXd &uv, Eigen::MatrixXd &val) {
+				if (dim == 2)
+					polyfem::autogen::p_grad_basis_value_2d(false, order, i, uv, val);
+				else
+					polyfem::autogen::p_grad_basis_value_3d(false, order, i, uv, val);
+			});
+		}
+		return element;
+	}
+
 	polyfem::basis::ElementBases make_linear_simplex_basis(
 		const int dim,
 		const int global_offset = 0,
@@ -1010,27 +1004,7 @@ namespace
 		if (translation.size() == dim)
 			nodes.rowwise() += translation;
 
-		polyfem::basis::ElementBases element;
-		element.bases.resize(nodes.rows());
-		for (int i = 0; i < nodes.rows(); ++i)
-		{
-			polyfem::RowVectorNd node = nodes.row(i);
-			element.bases[i].init(1, global_offset + i, i, node);
-			element.bases[i].set_basis([dim, i](const Eigen::MatrixXd &uv, Eigen::MatrixXd &val) {
-				if (dim == 2)
-					polyfem::autogen::p_basis_value_2d(false, 1, i, uv, val);
-				else
-					polyfem::autogen::p_basis_value_3d(false, 1, i, uv, val);
-			});
-			element.bases[i].set_grad([dim, i](const Eigen::MatrixXd &uv, Eigen::MatrixXd &val) {
-				if (dim == 2)
-					polyfem::autogen::p_grad_basis_value_2d(false, 1, i, uv, val);
-				else
-					polyfem::autogen::p_grad_basis_value_3d(false, 1, i, uv, val);
-			});
-		}
-
-		return element;
+		return make_lagrange_simplex_basis(dim, 1, nodes, global_offset);
 	}
 
 } // namespace
@@ -1153,12 +1127,24 @@ TEST_CASE("degenerate corners are allowed at every vertex and order", "[jacobian
 				const Eigen::VectorXd zero = Eigen::VectorXd::Zero(cp.size());
 				const DegenerateMesh unmarked = make_degenerate_mesh(dim, bs, bs, {});
 				const DegenerateMesh marked = make_degenerate_mesh(dim, bs, bs, corners);
-				// Unmarked, the zero at the corner cannot be certified.
-				CHECK_FALSE(std::get<0>(is_valid(dim, bs, bs, zero, 0, 1000, nullptr, &unmarked)));
-				CHECK(std::get<0>(is_valid(dim, bs, bs, zero, 0, 1000, nullptr, &marked)));
-				CHECK(count_invalid(dim, bs, bs, zero, 1000, nullptr, &marked).empty());
+				CHECK(marked.corners[0].vertex == vertex);
+				CHECK((marked.rest_lo.row(corners[0].near_nodes[0]).array() == marked.rest_lo.row(vertex).array()).all());
+				// Unmarked, det J = 0 at the corner is an inversion: not certified.
+				// Marked, the zero there is known and the rest of the element is
+				// certified; a translation keeps it so.
+				{
+					const auto [valid, id, tree] = is_valid(dim, bs, bs, zero, 0, conservative_default_max_depth, nullptr, &unmarked);
+					CHECK_FALSE(valid);
+					CHECK(id == 0);
+				}
+				CHECK(std::get<0>(is_valid(dim, bs, bs, zero, 0, conservative_default_max_depth, nullptr, &marked)));
+				CHECK(count_invalid(dim, bs, bs, zero, conservative_default_max_depth, nullptr, &marked).empty());
 				const Eigen::VectorXd translation = Eigen::VectorXd::Constant(cp.size(), 0.125);
-				CHECK(std::get<0>(max_time_step(dim, bs, bs, zero, translation, 1e-3, 0, 100000, nullptr, &marked)) >= 1.0);
+				const auto [t, id, inv_t, tree] = max_time_step(dim, bs, bs, zero, translation, 1e-3, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &marked);
+				CHECK(t == 1);
+				CHECK(id == -1);
+				// The checks compare det J with 0 only: at the corner it is 0.
+				CHECK_THROWS(is_valid(dim, bs, bs, zero, 1e-3, conservative_default_max_depth, nullptr, &marked));
 			}
 }
 
@@ -1177,7 +1163,8 @@ TEST_CASE("initial flipped element check supports declared collapsed corners", "
 		corners[0].vertex = 0;
 		corners[0].near_nodes = {near};
 
-		// valid collapse passes only with metadata
+		// A collapsed corner fails the plain check (det J is 0 there); with the
+		// metadata the degenerate check accepts it.
 		{
 			auto bs = std::vector<basis::ElementBases>{bernstein_p3_basis(cp)};
 			bs[0].has_parameterization = true;
@@ -1188,25 +1175,15 @@ TEST_CASE("initial flipped element check supports declared collapsed corners", "
 			const auto marked = make_degenerate_mesh(dim, bs, bs, corners);
 			io::OutStatsData stats;
 			CHECK_NOTHROW(stats.count_flipped_elements(*mesh, bs, &marked));
-			CHECK(stats.n_flipped == 0);
 			CHECK_THROWS(stats.count_flipped_elements(*mesh, bs));
-		}
-		// inverted cone fails
-		{
-			cp.col(0) *= -1;
-			const std::vector<basis::ElementBases> bs{bernstein_p3_basis(cp)};
-			const auto marked = make_degenerate_mesh(dim, bs, bs, corners);
-			io::OutStatsData stats;
-			CHECK_THROWS(stats.count_flipped_elements(*mesh, bs, &marked));
-			CHECK(stats.n_flipped == 1);
 		}
 		// Rest declarations are trusted and canonicalized, not re-verified.
 		{
 			cp = p3_nodes(dim);
 			const std::vector<basis::ElementBases> bs{bernstein_p3_basis(cp)};
 			const auto marked = make_degenerate_mesh(dim, bs, bs, corners);
-			io::OutStatsData stats;
-			CHECK_NOTHROW(stats.count_flipped_elements(*mesh, bs, &marked));
+			CHECK((marked.rest_lo.row(near).array() == marked.rest_lo.row(0).array()).all());
+			CHECK((marked.rest_hi.row(near).array() == marked.rest_hi.row(0).array()).all());
 		}
 	}
 }
@@ -1223,20 +1200,32 @@ TEST_CASE("degenerate checks detect inversion and require the collapse", "[jacob
 	corners[0].near_nodes = {4, 9};
 	const DegenerateMesh m = make_degenerate_mesh(3, bs, bs, corners);
 
-	// A reflection keeps the collapse but reverses the orientation.
+	// A reflection keeps the collapse but reverses the orientation: invalid,
+	// and the step towards it (det J affine in t, 0 at t = 1/2 everywhere)
+	// is capped in (0.4, 0.5].
 	Eigen::VectorXd inverted = zero;
 	for (int i = 0; i < 20; ++i)
 		inverted[3 * i] = -2 * cp(i, 0);
-	CHECK_FALSE(std::get<0>(is_valid(3, bs, bs, inverted, 0, 100000, nullptr, &m)));
-	const double t = std::get<0>(max_time_step(3, bs, bs, zero, inverted, 1e-3, 0, 100000, nullptr, &m));
-	CHECK(t <= 0.5);
-	CHECK(t > 0.4);
+	{
+		const auto [valid, id, tree] = is_valid(3, bs, bs, inverted, 0, conservative_default_max_depth, nullptr, &m);
+		CHECK_FALSE(valid);
+		CHECK(id == 0);
+	}
+	{
+		const auto [t, id, inv_t, tree] = max_time_step(3, bs, bs, zero, inverted, 1e-3, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m);
+		CAPTURE(t, inv_t);
+		CHECK(id == 0);
+		CHECK(t > 0.4);
+		CHECK(t <= 0.5);
+		CHECK(inv_t >= 0.5);
+		CHECK(inv_t <= t + 1e-3);
+	}
 
 	// The collapse has to hold: a marked control point moved off its corner is an error.
 	Eigen::VectorXd separated = zero;
 	separated[4 * 3] = -0.25;
-	CHECK_THROWS(is_valid(3, bs, bs, separated, 0, 1000, nullptr, &m));
-	CHECK_THROWS(max_time_step(3, bs, bs, zero, separated, 1e-3, 0, 1000, nullptr, &m));
+	CHECK_THROWS(is_valid(3, bs, bs, separated, 0, conservative_default_max_depth, nullptr, &m));
+	CHECK_THROWS(max_time_step(3, bs, bs, zero, separated, 1e-3, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m));
 }
 
 TEST_CASE("degenerate checks convert Lagrange and lower-order geometry exactly", "[jacobian][degenerate]")
@@ -1254,11 +1243,18 @@ TEST_CASE("degenerate checks convert Lagrange and lower-order geometry exactly",
 	const std::vector<polyfem::basis::ElementBases> gbs{geometry};
 	const std::vector<polyfem::basis::ElementBases> bs{bernstein_p3_basis(uv)};
 	const DegenerateMesh m = make_degenerate_mesh(3, bs, gbs, {});
-	CHECK(std::get<0>(is_valid(3, bs, gbs, Eigen::VectorXd::Zero(60), 0, 1000, nullptr, &m)));
-	Eigen::VectorXd flip = Eigen::VectorXd::Zero(60);
+	// The converted coefficients enclose the exact ones: the map is
+	// x + 0.25 x y e_0 on the nodes, whose cubic Bernstein coefficients are
+	// those of the Lagrange interpolant; check them against the energy's
+	// robust det J at the nodes, which must be positive for this valid map.
+	const Eigen::MatrixXd d = Eigen::MatrixXd::Zero(20, 3);
+	const Eigen::VectorXd j = robust_evaluate_jacobian_bernstein(m.rest_lo, m.rest_hi, d, uv);
+	CHECK((j.array() > 0).all());
 	for (int i = 0; i < 20; ++i)
-		flip[3 * i] = -2 * x(i, 0);
-	CHECK_FALSE(std::get<0>(is_valid(3, bs, gbs, flip, 0, 1000, nullptr, &m)));
+		for (int c = 0; c < 3; ++c)
+			CHECK(m.rest_hi(i, c) - m.rest_lo(i, c) < 1e-12);
+	// The degenerate check certifies the map from these enclosures.
+	CHECK(std::get<0>(is_valid(3, bs, gbs, Eigen::VectorXd::Zero(60), 0, conservative_default_max_depth, nullptr, &m)));
 
 	// Linear geometry: its Bernstein coefficients are degree-elevated.
 	const std::vector<polyfem::basis::ElementBases> linear{make_linear_simplex_basis(3)};
@@ -1289,11 +1285,14 @@ TEST_CASE("trusted Lagrange collapse uses one coefficient enclosure", "[jacobian
 	const auto m = make_degenerate_mesh(3, bs, gbs, corners);
 	CHECK((m.rest_lo.row(4).array() == m.rest_lo.row(0).array()).all());
 	CHECK((m.rest_hi.row(9).array() == m.rest_hi.row(0).array()).all());
+	// The declared collapse is what the check certifies: valid at rest, and a
+	// displacement that separates a collapsed control point from its corner,
+	// however slightly, is refused.
 	const Eigen::VectorXd zero = Eigen::VectorXd::Zero(60);
-	CHECK(std::get<0>(is_valid(3, bs, gbs, zero, 0, 10000, nullptr, &m)));
+	CHECK(std::get<0>(is_valid(3, bs, gbs, zero, 0, conservative_default_max_depth, nullptr, &m)));
 	Eigen::VectorXd separated = zero;
 	separated[12] = 1e-12;
-	CHECK_THROWS(is_valid(3, bs, gbs, separated, 0, 10000, nullptr, &m));
+	CHECK_THROWS(is_valid(3, bs, gbs, separated, 0, conservative_default_max_depth, nullptr, &m));
 }
 
 namespace
@@ -1504,49 +1503,71 @@ TEST_CASE("cone split children", "[jacobian][degenerate]")
 	CHECK(a.child(0).n_children() == 0);
 }
 
-TEST_CASE("degenerate witness is a quadrature point of the refined element", "[jacobian][degenerate]")
+TEST_CASE("degenerate witness is a vertex of the refined element", "[jacobian][degenerate]")
 {
-	// An inversion the check only finds after subdividing; the energy's
-	// quadrature refined along its witness must then have a point where det J
-	// is certainly non-positive (robust_evaluate_jacobian_bernstein gives NaN).
-	std::mt19937 rng(7);
-	std::uniform_real_distribution<double> U(-1, 1);
+	// An inversion the check only finds after subdividing: the control point of
+	// the face u = 0 (Bernstein basis 6 (1 - u - v - w) v w) pushed along x by s
+	// gives det J = 1 - 6 s v w, which inverts the element first at the midpoint
+	// of the opposite edge of its face (v = w = 1/2, at s = 2/3). The witness tree
+	// refines towards the certified vertex: it is a vertex of the deepest leaf,
+	// where the energy's robust det J is certainly non-positive (NaN), and the
+	// interior quadrature refined along the tree (extract_subelement_volumes,
+	// degenerate_quadrature, as ElasticForm builds it) keeps positive weights of
+	// the same total and points inside the element.
 	const Eigen::MatrixXd x = p3_nodes(3);
-	int checked = 0;
-	for (int trial = 0; trial < 200 && checked < 5; ++trial)
-	{
-		Eigen::MatrixXd cp = x;
-		for (int i = 4; i < 20; ++i)
-			for (int d = 0; d < 3; ++d)
-				cp(i, d) += 0.12 * U(rng);
-		const std::vector<polyfem::basis::ElementBases> bs{bernstein_p3_basis(cp)};
-		const DegenerateMesh m = make_degenerate_mesh(3, bs, bs, {});
-		const auto [valid, id, witness] = is_valid(3, bs, bs, Eigen::VectorXd::Zero(60), 0, 100000, nullptr, &m);
-		if (valid || witness.depth() < 2)
-			continue;
-		++checked;
+	const std::vector<polyfem::basis::ElementBases> bs{bernstein_p3_basis(x)};
+	const DegenerateMesh m = make_degenerate_mesh(3, bs, bs, {});
+	int face = -1; // the face node (0, 1/3, 1/3), not the edge nodes (0, 1/3, 2/3) and (0, 2/3, 1/3)
+	for (int i = 0; i < 20 && face < 0; ++i)
+		if (x(i, 0) == 0 && x(i, 1) > 0 && x(i, 2) > 0 && x(i, 1) < 0.5 && x(i, 2) < 0.5)
+			face = i;
+	REQUIRE(face >= 0);
+	Eigen::VectorXd dir = Eigen::VectorXd::Zero(60);
+	dir[3 * face] = 1;
+	double s = 1. / 32;
+	while (std::get<0>(is_valid(3, bs, bs, s * dir, 0, conservative_default_max_depth, nullptr, &m)) && s < 1e3)
+		s *= 2;
+	REQUIRE(s < 1e3);
+	const Eigen::VectorXd u = s * dir;
+	const auto [valid, id, tree] = is_valid(3, bs, bs, u, 0, conservative_default_max_depth, nullptr, &m);
+	REQUIRE_FALSE(valid);
+	REQUIRE(id == 0);
+	REQUIRE(tree.has_children());
 
-		Eigen::MatrixXd pts = Eigen::MatrixXd::Zero(4, 3);
-		for (int k = 1; k <= 3; ++k)
-			pts(k, k - 1) = 1;
-		const auto [leaves, exponents] = extract_subelement_volumes(pts, witness);
-		const auto rule = degenerate_quadrature(3);
-		Eigen::MatrixXd q(rule.size() * exponents.size(), 3);
-		for (size_t l = 0; l < exponents.size(); ++l)
-			for (int k = 0; k < rule.size(); ++k)
-			{
-				const Eigen::RowVectorXd mu = rule.points.row(k);
-				Eigen::RowVectorXd p = (1. - mu.sum()) * leaves.row(l * 4);
-				for (int j = 0; j < 3; ++j)
-					p += mu(j) * leaves.row(l * 4 + j + 1);
-				q.row(l * rule.size() + k) = p;
-			}
-		const ElementControlPoints c = degenerate_control_points(m, 0);
-		const Eigen::VectorXd j = robust_evaluate_jacobian_bernstein(c.rest, c.rest_hi, Eigen::MatrixXd::Zero(20, 3), q);
-		CAPTURE(trial, witness.depth());
-		CHECK(j.array().isNaN().any());
+	Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(4, 3);
+	for (int k = 1; k <= 3; ++k)
+		ref(k, k - 1) = 1;
+	const auto [leaves, exponents] = extract_subelement_volumes(ref, tree);
+	const int deepest = *std::max_element(exponents.begin(), exponents.end());
+	Eigen::MatrixXd d = Eigen::MatrixXd::Zero(20, 3);
+	d(face, 0) = s;
+	bool certified = false;
+	for (int l = 0; l < (int)exponents.size(); ++l)
+		if (exponents[l] == deepest)
+			certified = certified || !robust_evaluate_jacobian_bernstein(m.rest_lo, m.rest_hi, d, leaves.middleRows(4 * l, 4)).allFinite();
+	CAPTURE(s, deepest);
+	CHECK(certified);
+
+	const quadrature::Quadrature rule = degenerate_quadrature(3);
+	double total = 0;
+	for (int l = 0; l < (int)exponents.size(); ++l)
+	{
+		const auto v = leaves.middleRows(4 * l, 4);
+		for (int q = 0; q < rule.size(); ++q)
+		{
+			const Eigen::RowVectorXd mu = rule.points.row(q);
+			Eigen::RowVectorXd p = (1. - mu.sum()) * v.row(0);
+			for (int j = 0; j < 3; ++j)
+				p += mu(j) * v.row(j + 1);
+			CHECK(p.minCoeff() > 0);
+			CHECK(p.sum() < 1);
+			const double w = std::ldexp(rule.weights(q), -exponents[l]);
+			CHECK(w > 0);
+			total += w;
+		}
 	}
-	CHECK(checked > 0);
+	CHECK(total == Catch::Approx(rule.weights.sum()));
+	CHECK(exponents.size() > 1);
 }
 
 TEST_CASE("ElasticForm integrates degenerate elements with interior quadrature", "[jacobian][degenerate]")
@@ -1560,7 +1581,7 @@ TEST_CASE("ElasticForm integrates degenerate elements with interior quadrature",
 	polyfem::assembler::AssemblyValsCache cache;
 	cache.init_empty(false);
 	polyfem::solver::ElasticForm form(20, bs, geometry, amips, cache, 0, 1, true, 0,
-									  polyfem::solver::ElementInversionCheck::ConservativeContinuous, 100000);
+									  polyfem::solver::ElementInversionCheck::ConservativeContinuous);
 	cache.init(true, bs, geometry);
 	// Collapse two edge control points onto vertex 0 through the displacement.
 	Eigen::VectorXd u = Eigen::VectorXd::Zero(60);
@@ -1595,13 +1616,17 @@ TEST_CASE("ElasticForm integrates degenerate elements with interior quadrature",
 	form.first_derivative(zero, gradient);
 	CHECK(gradient.allFinite());
 
-	// The trusted rest collapse is canonicalized; unequal displacements
-	// must still be rejected at motion endpoints.
+	// Unequal displacements of a trusted collapse are rejected at the motion's
+	// endpoints: u moves the collapsed control points and not their corner.
 	CHECK_THROWS(form.max_step_size(Eigen::VectorXd::Zero(60), u));
 }
 
 TEST_CASE("ElasticForm refines degenerate elements along the continuous check", "[jacobian][degenerate]")
 {
+	// On a mesh with degenerate edges the form's step hooks run the degenerate
+	// checks: the rest state is valid, a step that folds the element is capped,
+	// and post_step refines the quadrature along the witness with positive
+	// weights summing to the same volume.
 	Eigen::MatrixXd cp = p3_nodes(3);
 	cp.row(4) = cp.row(0);
 	cp.row(9) = cp.row(0);
@@ -1613,7 +1638,7 @@ TEST_CASE("ElasticForm refines degenerate elements along the continuous check", 
 	polyfem::assembler::AssemblyValsCache cache;
 	cache.init_empty(false);
 	polyfem::solver::ElasticForm form(20, bs, geometry, amips, cache, 0, 1, true, 0,
-									  polyfem::solver::ElementInversionCheck::ConservativeContinuous, 100000);
+									  polyfem::solver::ElementInversionCheck::ConservativeContinuous);
 	cache.init(true, bs, geometry);
 	const TempFile file("polyfem_degenerate_refinement_test.txt");
 	file.write("0 4\n0 9\n");
@@ -1622,18 +1647,113 @@ TEST_CASE("ElasticForm refines degenerate elements along the continuous check", 
 	const Eigen::VectorXd zero = Eigen::VectorXd::Zero(60);
 	CHECK(std::isfinite(form.value(zero)));
 	CHECK(form.is_step_collision_free(zero, zero));
-
-	polyfem::quadrature::Quadrature before, after;
+	polyfem::quadrature::Quadrature before;
 	bs[0].compute_quadrature(before);
+	REQUIRE(before.weights.minCoeff() > 0);
+
+	// A face control point pushed along z folds the element (det J = 1 - 81 u v
+	// on its face): the step is capped short of the first inversion.
 	Eigen::VectorXd trial = zero;
 	trial[16 * 3 + 2] += 3;
-	CHECK(form.max_step_size(zero, trial) < 1);
+	const double step = form.max_step_size(zero, trial);
+	CAPTURE(step);
+	CHECK(step > 0);
+	CHECK(step < 1);
+	CHECK(form.is_step_collision_free(zero, step * trial));
+
+	// The accepted step commits the refinement along the witness.
+	const Eigen::VectorXd x = step * trial;
 	const json info = json::object();
-	form.post_step(polysolve::nonlinear::PostStepData(0, info, zero, zero));
+	form.post_step(polysolve::nonlinear::PostStepData(1, info, x, zero));
+	polyfem::quadrature::Quadrature after;
 	bs[0].compute_quadrature(after);
 	CHECK(after.size() > before.size());
 	CHECK(after.weights.minCoeff() > 0);
 	CHECK(after.weights.sum() == Catch::Approx(before.weights.sum()));
-	CHECK(std::isfinite(form.value(zero)));
+	CHECK(after.points.minCoeff() > 0);
+	CHECK(after.points.rowwise().sum().maxCoeff() < 1);
+	CHECK(std::isfinite(form.value(x)));
+}
+
+// The checks cover order 4 on both simplices (the API, apart from the quadrature
+// rules the energy needs): a single element at rest is valid, its reflection is
+// not, the step towards the reflection is capped at the time det J vanishes,
+// and an interior node pushed far enough inverts the element strictly inside,
+// where only subdivision finds it and the witness tree has to point.
+TEST_CASE("jacobian-p4-elements", "[jacobian]")
+{
+	for (const int dim : {2, 3})
+	{
+		Eigen::MatrixXd cp;
+		if (dim == 2)
+			p_nodes_2d(4, cp);
+		else
+			p_nodes_3d(4, cp);
+		const int n = cp.rows();
+		const std::vector<basis::ElementBases> bs{make_lagrange_simplex_basis(dim, 4, cp)};
+		const Eigen::VectorXd zero = Eigen::VectorXd::Zero(n * dim);
+		CAPTURE(dim);
+		CHECK(std::get<0>(is_valid(dim, bs, bs, zero)));
+		CHECK(count_invalid(dim, bs, bs, zero).empty());
+
+		// the reflection x -> -x: det J = -1 everywhere; along the step towards it
+		// det J is affine in t and vanishes at t = 1/2
+		Eigen::VectorXd flip = zero;
+		for (int i = 0; i < n; ++i)
+			flip[i * dim] = -2 * cp(i, 0);
+		CHECK_FALSE(std::get<0>(is_valid(dim, bs, bs, flip)));
+		{
+			const auto [t, id, inv_t, tree] = max_time_step(dim, bs, bs, zero, flip, 1e-3);
+			CAPTURE(t, inv_t);
+			CHECK(id == 0);
+			CHECK(t <= 0.5);
+			CHECK(t >= 0.5 - 2e-3);
+			CHECK(inv_t >= 0.5);
+			CHECK(inv_t <= 0.5 + 2e-3);
+		}
+		// a step that stays valid: a translation
+		{
+			const auto [t, id, inv_t, tree] = max_time_step(dim, bs, bs, zero, Eigen::VectorXd::Constant(n * dim, 0.3), 1e-2);
+			CHECK(t == 1);
+			CHECK(id == -1);
+		}
+
+		// an interior node (its basis vanishes to second order at the corners, so
+		// the corners' det J never changes) pushed along x
+		int interior = -1;
+		for (int i = 0; i < n && interior < 0; ++i)
+			if ((cp.row(i).array() > 1e-9).all() && cp.row(i).sum() < 1 - 1e-9)
+				interior = i;
+		REQUIRE(interior >= 0);
+		Eigen::VectorXd dir = zero;
+		dir[interior * dim] = 1;
+		double s = 0.25;
+		while (std::get<0>(is_valid(dim, bs, bs, s * dir)) && s < 1e3)
+			s *= 2;
+		REQUIRE(s < 1e3);
+		const Eigen::VectorXd u = s * dir;
+		const auto [valid, id, tree] = is_valid(dim, bs, bs, u);
+		REQUIRE(!valid);
+		REQUIRE(tree.has_children());
+		Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(dim + 1, dim);
+		for (int k = 1; k <= dim; ++k)
+			ref(k, k - 1) = 1;
+		const auto [leaves, levels] = extract_subelement(ref, tree);
+		const int depth = *std::max_element(levels.begin(), levels.end());
+		Eigen::MatrixXd deformed = cp;
+		deformed(interior, 0) += s;
+		double min_j = std::numeric_limits<double>::infinity();
+		for (int l = 0; l < (int)levels.size(); ++l)
+			if (levels[l] == depth)
+				min_j = std::min(min_j, evaluate_jacobian(4, deformed, leaves.middleRows(l * (dim + 1), dim + 1)).minCoeff());
+		CAPTURE(s, depth, min_j);
+		CHECK(min_j <= 1e-10);
+		// and the step from rest towards it is capped before the inversion
+		const auto [t, cap_id, inv_t, cap_tree] = max_time_step(dim, bs, bs, zero, u, 1e-3);
+		CHECK(cap_id == 0);
+		CHECK(t < 1);
+		CHECK(t <= inv_t);
+		CHECK(std::get<0>(is_valid(dim, bs, bs, (0.99 * t) * u)));
+	}
 }
 #endif

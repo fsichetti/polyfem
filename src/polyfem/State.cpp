@@ -479,9 +479,9 @@ namespace polyfem
 		if constexpr (true)
 #endif
 		{
-			// The conservative checks are backed by miso-generated solvers that
-			// only cover simplices (triangles P1-P4, tetrahedra P1-P3), so quad,
-			// hex, prism and pyramid meshes fall back to the discrete check.
+			// The conservative checks (miso2) only cover simplices (triangles
+			// and tetrahedra, P1-P4), so quad, hex, prism and pyramid meshes
+			// fall back to the discrete check.
 			// Say so: silently downgrading a requested guarantee is worse than
 			// refusing it, and scenes usually inherit this from a shared base.
 			if (args["solver"]["advanced"]["check_inversion"] != "Discrete")
