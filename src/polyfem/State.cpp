@@ -479,7 +479,7 @@ namespace polyfem
 		if constexpr (true)
 #endif
 		{
-			// The conservative checks (miso2) only cover simplices (triangles
+			// The conservative checks (miso) only cover simplices (triangles
 			// and tetrahedra, P1-P4), so quad, hex, prism and pyramid meshes
 			// fall back to the discrete check.
 			// Say so: silently downgrading a requested guarantee is worse than

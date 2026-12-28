@@ -399,7 +399,7 @@ TEST_CASE("jacobian-max-time-step", "[jacobian]")
 }
 
 // The checks report where a violation is certified as a point (a vertex of
-// one of miso2's bisection boxes, so a dyadic point of the reference simplex);
+// one of miso's bisection boxes, so a dyadic point of the reference simplex);
 // witness_tree() turns it into the refinement path the quadrature follows.
 // That path has to end at a leaf with the point as a vertex, in the geometry
 // extract_subelement() builds, otherwise the corner quadrature on the refined
@@ -772,7 +772,7 @@ TEST_CASE("jacobian-continuous-certifies-taken-step", "[jacobian]")
 }
 
 // is_valid()/max_time_step() run interval arithmetic in directed rounding
-// modes (miso2's rounding regions) and must restore the caller's mode on every
+// modes (miso's rounding regions) and must restore the caller's mode on every
 // exit path, including throws. A leak here is invisible locally but silently
 // changes the rounding of every later floating-point operation on this thread.
 TEST_CASE("jacobian-fpu-rounding-restored", "[jacobian]")
@@ -800,7 +800,7 @@ TEST_CASE("jacobian-fpu-rounding-restored", "[jacobian]")
 	}
 
 	// Throwing paths must leave the rounding mode as they found it too: an
-	// element the checks do not cover (a depth cap miso2 refuses), and a
+	// element the checks do not cover (a depth cap miso refuses), and a
 	// malformed DegenerateMesh (refused before any rounding region).
 	{
 		REQUIRE_THROWS(is_valid(3, *debug.bases, *debug.geometry_bases, u, 0, 60));

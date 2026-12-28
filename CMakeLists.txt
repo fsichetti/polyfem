@@ -371,7 +371,7 @@ if(POLYFEM_WITH_MISO)
     if(POLYFEM_PORTABLE_BUILD)
         message(WARNING "POLYFEM_WITH_MISO needs AVX2 and FMA: the Jacobian checks are not portable; set POLYFEM_WITH_MISO=OFF for a portable build")
     endif()
-    add_subdirectory("${POLYFEM_SOURCE_DIR}/miso2")
+    add_subdirectory("${POLYFEM_SOURCE_DIR}/miso")
 endif()
 
 if(POLYFEM_WITH_INFLATOR)

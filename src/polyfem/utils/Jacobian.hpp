@@ -262,7 +262,7 @@ namespace polyfem::utils
 	/// @brief Jacobian determinant of one element's map at reference points
 	/// @p uv, for the elastic energy under a conservative check.
 	///
-	/// It is evaluated on the polynomial the checks certify (miso2, Bernstein
+	/// It is evaluated on the polynomial the checks certify (miso, Bernstein
 	/// form), in interval arithmetic, on the same inputs: the rest positions and
 	/// the displacements of the control points, separately. The interval therefore
 	/// provably contains the true value, and if the check accepted this
@@ -291,12 +291,12 @@ namespace polyfem::utils
 	ElementControlPoints degenerate_control_points(const DegenerateMesh &mesh, const int e);
 
 	/// @brief Default cap on the subdivision depth of the conservative checks,
-	/// in Maubach rounds (miso2's Parameters::maxDepth: a box this deep has had
+	/// in Maubach rounds (miso's Parameters::maxDepth: a box this deep has had
 	/// every edge halved that many times; at most 52). A search that reaches it
 	/// gives up on the box, which counts as a violation.
 	constexpr unsigned conservative_default_max_depth = 40;
 	/// Default iteration cap of the continuous check: the boxes one element's search may
-	/// pop (miso2's Parameters::maxIterations) before it gives up, 0 for no cap. The static
+	/// pop (miso's Parameters::maxIterations) before it gives up, 0 for no cap. The static
 	/// check (solve) is bounded by the depth cap and by memory instead.
 	constexpr unsigned conservative_default_max_iter = 100000;
 
@@ -363,7 +363,7 @@ namespace polyfem::utils
 	/// scheme Uniform) choosing at each level the child containing @p point
 	/// (the lowest index on a shared face), as deep as the point's coordinates
 	/// have binary digits, so that the point is a vertex of the leaf reached.
-	/// The witnesses of the checks are vertices of miso2's bisection boxes,
+	/// The witnesses of the checks are vertices of miso's bisection boxes,
 	/// hence dyadic, and the corner quadrature on that leaf samples them.
 	/// Empty for a corner of the element, for a point outside it, or for a
 	/// non-dyadic point (then the path stops after 52 levels).
@@ -397,7 +397,7 @@ namespace polyfem::utils
 	///         every fraction below it, and lies within @p precision of the
 	///         inversion time unless the search gave up.
 	/// @param precision Width allowed for the bracket around the first
-	///        inversion time (miso2's Parameters::gap).
+	///        inversion time (miso's Parameters::gap).
 	/// @param max_depth Depth cap, see conservative_default_max_depth.
 	/// @param max_iter Iteration cap of each element's search, see conservative_default_max_iter.
 	/// @param rest Rest positions from rest_nodes(); computed here if null.

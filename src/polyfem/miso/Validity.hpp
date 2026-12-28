@@ -1,12 +1,12 @@
 #pragma once
 
-// The conservative Jacobian checks posed on miso2, for one simplex element at a time:
+// The conservative Jacobian checks posed on miso, for one simplex element at a time:
 // triangles and tetrahedra of order 1 to 4 (the Lagrange node order of
 // autogen::p_nodes_2d/3d). This header shows only Eigen and standard types; Validity.cpp is
-// the one translation unit that includes miso2 (C++23, AVX2, directed rounding), see the
-// CMakeLists.txt next to it. polyfem::utils::Jacobian wraps these per mesh.
+// the one translation unit that includes miso (C++23, the SIMD flags of its interval library
+// tight, directed rounding), see the CMakeLists.txt next to it. polyfem::utils::Jacobian wraps these per mesh.
 //
-// Every check runs under miso2's own rounding regions, so the caller's rounding mode is
+// Every check runs under miso's own rounding regions, so the caller's rounding mode is
 // untouched on return, on every path.
 
 #include <Eigen/Core>
@@ -16,10 +16,10 @@
 
 namespace polyfem::validity
 {
-	/// Default cap on the subdivision depth of a search, in Maubach rounds (miso2's
+	/// Default cap on the subdivision depth of a search, in Maubach rounds (miso's
 	/// Parameters::maxDepth: a box this deep has had every edge halved that many times).
 	constexpr unsigned default_max_depth = 40;
-	/// The largest depth miso2 accepts (vertex coordinates stay exact in doubles).
+	/// The largest depth miso accepts (vertex coordinates stay exact in doubles).
 	constexpr unsigned largest_max_depth = 52;
 
 	/// Whether the checks cover elements of this dimension and order: triangles (dim 2)
@@ -89,7 +89,7 @@ namespace polyfem::validity
 	/// boxes [lo, hi] (every segment between the boxes is certified, which is how the check
 	/// covers the rounding of the step the solver takes), the sums formed in interval
 	/// arithmetic. gap is the width allowed for [lower, upper], except that a bracket containing
-	/// t = 0 never settles (miso2's requiredMinimum 0): lower ends positive, the step the solver
+	/// t = 0 never settles (miso's requiredMinimum 0): lower ends positive, the step the solver
 	/// can take, unless an inversion at t = 0 is certified (upper = 0) or the search gives up. A
 	/// step valid throughout gives lower = upper = infinity. max_iterations caps the boxes the
 	/// search pops (0: no cap); a search that reaches it gives up (iteration_cap).
@@ -111,7 +111,7 @@ namespace polyfem::validity
 	/// has a known zero of det J at its local node `vertex`, a vertex of the simplex: `order`
 	/// edge control points next to that vertex coincide with it (a trusted identity of the
 	/// coefficients given here), so det J vanishes there to order `order`, and the search
-	/// certifies det J > 0 on the rest of the element (miso2's degenerateAt: the vertex is never
+	/// certifies det J > 0 on the rest of the element (miso's degenerateAt: the vertex is never
 	/// sampled, never a witness). order 0 (vertex ignored): no known zero, the same search as
 	/// static_check / continuous_check on these control points.
 	///@{
@@ -138,7 +138,7 @@ namespace polyfem::validity
 
 	/// Enclosures [lo, hi] of det J at the reference points uv (one per row) of the element
 	/// with control points rest + disp, the sum formed in interval arithmetic; the polynomial
-	/// is the one the checks certify, evaluated by miso2 at the point whose last barycentric
+	/// is the one the checks certify, evaluated by miso at the point whose last barycentric
 	/// coordinate (1 - the sum of the others) is rounded to double.
 	std::pair<Eigen::VectorXd, Eigen::VectorXd> evaluate_jacobian(
 		int dim, int order,
