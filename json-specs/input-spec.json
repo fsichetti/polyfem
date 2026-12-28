@@ -1728,14 +1728,14 @@
         "default": 40,
         "min": 1,
         "max": 52,
-        "doc": "Depth cap of the conservative (robust) Jacobian inversion checks, in bisection rounds of the element (a box this deep has had every edge halved that many times). A search that reaches it gives up on the box, which counts as a violation."
+        "doc": "Depth cap of the inversion checks, in bisection rounds of the element (a box this deep has had every edge halved that many times). A search that reaches it gives up on the box, which counts as a violation."
     },
     {
         "pointer": "/solver/advanced/conservative_max_iter",
         "type": "int",
         "default": 100000,
         "min": 0,
-        "doc": "Iteration cap of the conservative continuous inversion check (the step search): the boxes one element's search may pop before it gives up, which caps the step at what is certified by then; 0 is no cap. The static check is bounded by conservative_max_depth and by memory instead."
+        "doc": "Iteration cap of the conservative inversion checks: the boxes one element's search may pop before it gives up; 0 is no cap. The static check then counts the element as invalid, as at conservative_max_depth; the continuous check (the step search) caps the step at what is certified by then."
     },
     {
         "pointer": "/solver/advanced",

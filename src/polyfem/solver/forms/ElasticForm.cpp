@@ -367,7 +367,7 @@ namespace polyfem::solver
 			return true;
 
 		validate_rest();
-		const auto [isvalid, id, tree] = is_valid(is_volume_ ? 3 : 2, bases_, geom_bases_, x1, jacobian_threshold_, conservative_max_depth_, &rest_nodes_, degenerate_.get());
+		const auto [isvalid, id, tree] = is_valid(is_volume_ ? 3 : 2, bases_, geom_bases_, x1, jacobian_threshold_, conservative_max_depth_, conservative_max_iter_, &rest_nodes_, degenerate_.get());
 		return isvalid;
 	}
 
@@ -409,7 +409,7 @@ namespace polyfem::solver
 		{
 			POLYFEM_SCOPED_TIMER("Static Jacobian Check", check_time);
 			std::tie(isvalid, id, witness) = is_valid(
-				is_volume_ ? 3 : 2, bases_, geom_bases_, x1, jacobian_threshold_, conservative_max_depth_, &rest_nodes_, degenerate_.get());
+				is_volume_ ? 3 : 2, bases_, geom_bases_, x1, jacobian_threshold_, conservative_max_depth_, conservative_max_iter_, &rest_nodes_, degenerate_.get());
 		}
 		static_check_time_ += check_time;
 		++static_check_calls_;
@@ -470,7 +470,7 @@ namespace polyfem::solver
 		const int dim = is_volume_ ? 3 : 2;
 		const Eigen::VectorXd x0 = Eigen::VectorXd::Zero(n_bases_ * dim);
 		const auto [isvalid, id, tree] = is_valid(
-			dim, bases_, geom_bases_, x0, jacobian_threshold_, conservative_max_depth_, &rest_nodes_, degenerate_.get());
+			dim, bases_, geom_bases_, x0, jacobian_threshold_, conservative_max_depth_, conservative_max_iter_, &rest_nodes_, degenerate_.get());
 		if (!isvalid)
 			log_and_throw_error("Initial state has inverted elements (element {})!", id);
 		rest_validated_ = true;

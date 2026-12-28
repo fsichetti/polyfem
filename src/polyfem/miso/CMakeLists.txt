@@ -16,12 +16,19 @@ target_compile_features(polyfem_miso PRIVATE cxx_std_23)
 set_target_properties(polyfem_miso PROPERTIES CXX_EXTENSIONS ON)
 target_link_libraries(polyfem_miso PRIVATE miso2::miso2)
 target_link_libraries(polyfem_miso PUBLIC Eigen3::Eigen)
-# Eigen in this unit must be the Eigen of polyfem's units: they build with EIGEN_DONT_VECTORIZE
-# (a public definition of ipc-toolkit), under which Eigen pads no allocation (EIGEN_MAX_ALIGN_BYTES
-# 0, plain malloc and free), and the Eigen objects the checks return are freed by the caller. The
-# same definitions here keep the two allocators the same, whatever -m flags each side has;
-# utils::Jacobian checks it at run time (validity::eigen_plain_malloc) rather than corrupt the heap.
-target_compile_definitions(polyfem_miso PRIVATE EIGEN_DONT_VECTORIZE=1 EIGEN_STACK_ALLOCATION_LIMIT=0)
+# Eigen in this unit and in polyfem's units must allocate alike: the Eigen objects the checks
+# return are freed by the caller. Both take Eigen's configuration from the Eigen3::Eigen target;
+# ipc-toolkit (with its SIMD on, the default) defines EIGEN_DONT_VECTORIZE there, under which no
+# allocation is padded, so the units agree whatever -m flags each has. Without that definition
+# Eigen pads allocations to the vector width of the unit's own -m flags, so this unit's SIMD
+# flags (TIGHT_SIMD) must not exceed the baseline polyfem's units build with: on x86 that is
+# SSE2 (the other architectures have no option above their baseline).
+get_target_property(_miso_eigen_definitions Eigen3::Eigen INTERFACE_COMPILE_DEFINITIONS)
+if(NOT _miso_eigen_definitions MATCHES "EIGEN_DONT_VECTORIZE" AND _miso_processor MATCHES "^(x86_64|amd64)$" AND NOT TIGHT_SIMD MATCHES "^(SSE2|NONE)$")
+    message(FATAL_ERROR "src/polyfem/miso: Eigen vectorizes (no EIGEN_DONT_VECTORIZE on the Eigen target) while miso builds with TIGHT_SIMD=${TIGHT_SIMD}, so the two Eigen allocators may differ; set EIGEN_DONT_VECTORIZE=ON or TIGHT_SIMD=SSE2")
+endif()
+# polyfem's own public definition (CMakeLists.txt), which this private dependency does not inherit.
+target_compile_definitions(polyfem_miso PRIVATE EIGEN_STACK_ALLOCATION_LIMIT=0)
 
 target_link_libraries(polyfem PRIVATE polyfem::miso)
 target_compile_definitions(polyfem PUBLIC POLYFEM_WITH_MISO)

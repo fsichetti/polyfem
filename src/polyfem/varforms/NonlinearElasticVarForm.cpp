@@ -1420,7 +1420,7 @@ namespace polyfem::varform
 		{
 			const auto invalidList = utils::count_invalid(
 				mesh_->dimension(), space_.basis_list(), space_.geometry_basis_list(), sol,
-				args["solver"]["advanced"]["conservative_max_depth"], nullptr,
+				args["solver"]["advanced"]["conservative_max_depth"], args["solver"]["advanced"]["conservative_max_iter"], nullptr,
 				solve_data_.elastic_form ? solve_data_.elastic_form->degenerate() : nullptr);
 			logger().debug("Flipped elements (cnt {}) : {}", invalidList.size(), invalidList);
 		}

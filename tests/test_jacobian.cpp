@@ -807,7 +807,7 @@ TEST_CASE("jacobian-fpu-rounding-restored", "[jacobian]")
 		REQUIRE(sum_tenths() == before);
 		DegenerateMesh degenerate;
 		degenerate.corners.resize(debug.bases->size());
-		REQUIRE_THROWS(is_valid(3, *debug.bases, *debug.geometry_bases, u, 0, 40, nullptr, &degenerate));
+		REQUIRE_THROWS(is_valid(3, *debug.bases, *debug.geometry_bases, u, 0, 40, conservative_default_max_iter, nullptr, &degenerate));
 		REQUIRE(sum_tenths() == before);
 	}
 }
@@ -930,16 +930,18 @@ TEST_CASE("jacobian-energy-sees-checked-control-points", "[jacobian]")
 
 			// Shrink the perturbation until the check accepts it.
 			const Eigen::MatrixXd rest = rest_nodes(dim, bases, gbases);
-			while (!std::get<0>(is_valid(dim, bases, gbases, u, 0, conservative_default_max_depth, &rest)))
+			while (!std::get<0>(is_valid(dim, bases, gbases, u, 0, conservative_default_max_depth, conservative_default_max_iter, &rest)))
 				u /= 2;
 			const Eigen::MatrixXd disp = displacement_nodes(dim, bases, gbases, u);
 			const int n_per = rest.rows() / bases.size();
 
-			assembler::ElementAssemblyValues vals;
+			// The assemblies take the entry itself (get_or_compute), so the control
+			// points must sit in it, not only in the copies compute() hands out.
+			assembler::ElementAssemblyValues scratch;
 			for (int e = 0; e < (int)bases.size(); ++e)
 			{
 				CAPTURE(e);
-				cache.compute(e, dim == 3, bases[e], gbases[e], vals);
+				assembler::ElementAssemblyValues vals = cache.get_or_compute(e, dim == 3, bases[e], gbases[e], scratch);
 				REQUIRE(vals.control_points);
 				const ElementControlPoints &cp = *vals.control_points;
 				REQUIRE(cp.rest == rest.middleRows(e * n_per, n_per));
@@ -1133,18 +1135,18 @@ TEST_CASE("degenerate corners are allowed at every vertex and order", "[jacobian
 				// Marked, the zero there is known and the rest of the element is
 				// certified; a translation keeps it so.
 				{
-					const auto [valid, id, tree] = is_valid(dim, bs, bs, zero, 0, conservative_default_max_depth, nullptr, &unmarked);
+					const auto [valid, id, tree] = is_valid(dim, bs, bs, zero, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &unmarked);
 					CHECK_FALSE(valid);
 					CHECK(id == 0);
 				}
-				CHECK(std::get<0>(is_valid(dim, bs, bs, zero, 0, conservative_default_max_depth, nullptr, &marked)));
-				CHECK(count_invalid(dim, bs, bs, zero, conservative_default_max_depth, nullptr, &marked).empty());
+				CHECK(std::get<0>(is_valid(dim, bs, bs, zero, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &marked)));
+				CHECK(count_invalid(dim, bs, bs, zero, conservative_default_max_depth, conservative_default_max_iter, nullptr, &marked).empty());
 				const Eigen::VectorXd translation = Eigen::VectorXd::Constant(cp.size(), 0.125);
 				const auto [t, id, inv_t, tree] = max_time_step(dim, bs, bs, zero, translation, 1e-3, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &marked);
 				CHECK(t == 1);
 				CHECK(id == -1);
 				// The checks compare det J with 0 only: at the corner it is 0.
-				CHECK_THROWS(is_valid(dim, bs, bs, zero, 1e-3, conservative_default_max_depth, nullptr, &marked));
+				CHECK_THROWS(is_valid(dim, bs, bs, zero, 1e-3, conservative_default_max_depth, conservative_default_max_iter, nullptr, &marked));
 			}
 }
 
@@ -1207,7 +1209,7 @@ TEST_CASE("degenerate checks detect inversion and require the collapse", "[jacob
 	for (int i = 0; i < 20; ++i)
 		inverted[3 * i] = -2 * cp(i, 0);
 	{
-		const auto [valid, id, tree] = is_valid(3, bs, bs, inverted, 0, conservative_default_max_depth, nullptr, &m);
+		const auto [valid, id, tree] = is_valid(3, bs, bs, inverted, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m);
 		CHECK_FALSE(valid);
 		CHECK(id == 0);
 	}
@@ -1224,7 +1226,7 @@ TEST_CASE("degenerate checks detect inversion and require the collapse", "[jacob
 	// The collapse has to hold: a marked control point moved off its corner is an error.
 	Eigen::VectorXd separated = zero;
 	separated[4 * 3] = -0.25;
-	CHECK_THROWS(is_valid(3, bs, bs, separated, 0, conservative_default_max_depth, nullptr, &m));
+	CHECK_THROWS(is_valid(3, bs, bs, separated, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m));
 	CHECK_THROWS(max_time_step(3, bs, bs, zero, separated, 1e-3, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m));
 }
 
@@ -1254,7 +1256,7 @@ TEST_CASE("degenerate checks convert Lagrange and lower-order geometry exactly",
 		for (int c = 0; c < 3; ++c)
 			CHECK(m.rest_hi(i, c) - m.rest_lo(i, c) < 1e-12);
 	// The degenerate check certifies the map from these enclosures.
-	CHECK(std::get<0>(is_valid(3, bs, gbs, Eigen::VectorXd::Zero(60), 0, conservative_default_max_depth, nullptr, &m)));
+	CHECK(std::get<0>(is_valid(3, bs, gbs, Eigen::VectorXd::Zero(60), 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m)));
 
 	// Linear geometry: its Bernstein coefficients are degree-elevated.
 	const std::vector<polyfem::basis::ElementBases> linear{make_linear_simplex_basis(3)};
@@ -1289,10 +1291,10 @@ TEST_CASE("trusted Lagrange collapse uses one coefficient enclosure", "[jacobian
 	// displacement that separates a collapsed control point from its corner,
 	// however slightly, is refused.
 	const Eigen::VectorXd zero = Eigen::VectorXd::Zero(60);
-	CHECK(std::get<0>(is_valid(3, bs, gbs, zero, 0, conservative_default_max_depth, nullptr, &m)));
+	CHECK(std::get<0>(is_valid(3, bs, gbs, zero, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m)));
 	Eigen::VectorXd separated = zero;
 	separated[12] = 1e-12;
-	CHECK_THROWS(is_valid(3, bs, gbs, separated, 0, conservative_default_max_depth, nullptr, &m));
+	CHECK_THROWS(is_valid(3, bs, gbs, separated, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m));
 }
 
 namespace
@@ -1453,11 +1455,11 @@ TEST_CASE("degenerate witness is a vertex of the refined element", "[jacobian][d
 	Eigen::VectorXd dir = Eigen::VectorXd::Zero(60);
 	dir[3 * face] = 1;
 	double s = 1. / 32;
-	while (std::get<0>(is_valid(3, bs, bs, s * dir, 0, conservative_default_max_depth, nullptr, &m)) && s < 1e3)
+	while (std::get<0>(is_valid(3, bs, bs, s * dir, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m)) && s < 1e3)
 		s *= 2;
 	REQUIRE(s < 1e3);
 	const Eigen::VectorXd u = s * dir;
-	const auto [valid, id, tree] = is_valid(3, bs, bs, u, 0, conservative_default_max_depth, nullptr, &m);
+	const auto [valid, id, tree] = is_valid(3, bs, bs, u, 0, conservative_default_max_depth, conservative_default_max_iter, nullptr, &m);
 	REQUIRE_FALSE(valid);
 	REQUIRE(id == 0);
 	REQUIRE(tree.has_children());

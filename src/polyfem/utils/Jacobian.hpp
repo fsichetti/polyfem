@@ -295,9 +295,10 @@ namespace polyfem::utils
 	/// every edge halved that many times; at most 52). A search that reaches it
 	/// gives up on the box, which counts as a violation.
 	constexpr unsigned conservative_default_max_depth = 40;
-	/// Default iteration cap of the continuous check: the boxes one element's search may
+	/// Default iteration cap of the conservative checks: the boxes one element's search may
 	/// pop (miso's Parameters::maxIterations) before it gives up, 0 for no cap. The static
-	/// check (solve) is bounded by the depth cap and by memory instead.
+	/// check then counts the element as invalid, as at the depth cap; the continuous check
+	/// caps the step at what is certified by then.
 	constexpr unsigned conservative_default_max_iter = 100000;
 
 	/// @brief Elements whose validity is not certified in configuration @p u
@@ -309,6 +310,7 @@ namespace polyfem::utils
 		const std::vector<basis::ElementBases> &gbases,
 		const Eigen::VectorXd &u,
 		const unsigned max_depth = conservative_default_max_depth,
+		const unsigned max_iter = conservative_default_max_iter,
 		const Eigen::MatrixXd *rest = nullptr,
 		const DegenerateMesh *degenerate = nullptr);
 
@@ -319,10 +321,11 @@ namespace polyfem::utils
 	///         quadrature refinement, to the leaf that has the certified
 	///         violation as a vertex (witness_tree()); it is empty for P1
 	///         (constant Jacobian, nothing to localize), or when the violation
-	///         is at a corner of the element. When the search gives up (depth
-	///         cap), the element counts as invalid and the tree points at the
-	///         deepest box it could not decide.
+	///         is at a corner of the element. When the search gives up (depth,
+	///         memory or iteration cap), the element counts as invalid and the
+	///         tree points at the deepest box it could not decide.
 	/// @param max_depth Depth cap, see conservative_default_max_depth.
+	/// @param max_iter Iteration cap, see conservative_default_max_iter.
 	/// @param rest Rest positions from rest_nodes(); computed here if null.
 	/// @param degenerate If given, use the degenerate checks (DegenerateMesh)
 	///        for every element; @p rest is then unused, and @p threshold must
@@ -334,6 +337,7 @@ namespace polyfem::utils
 		const Eigen::VectorXd &u,
 		const double threshold = 0,
 		const unsigned max_depth = conservative_default_max_depth,
+		const unsigned max_iter = conservative_default_max_iter,
 		const Eigen::MatrixXd *rest = nullptr,
 		const DegenerateMesh *degenerate = nullptr);
 

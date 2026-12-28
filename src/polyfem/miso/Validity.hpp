@@ -26,26 +26,17 @@ namespace polyfem::validity
 	/// and tetrahedra (dim 3) of order 1 to 4.
 	bool supported(int dim, int order);
 
-	/// Whether the Eigen of the unit including this header frees heap memory with plain
-	/// free(): under EIGEN_DONT_VECTORIZE (polyfem's build, a public definition of
-	/// ipc-toolkit) Eigen pads no allocation, and malloc's own alignment also needs none;
-	/// otherwise Eigen pads and frees through its own scheme. The Eigen objects the checks
-	/// return are freed by the caller, so the checks' unit must agree with the caller's
-	/// (checks_use_plain_malloc()); polyfem::utils::Jacobian throws if it does not. See the
-	/// CMakeLists.txt next to this header.
-	constexpr bool eigen_plain_malloc = (EIGEN_DEFAULT_ALIGN_BYTES == 0) || (EIGEN_MALLOC_ALREADY_ALIGNED != 0);
-	/// eigen_plain_malloc as Validity.cpp sees it.
-	bool checks_use_plain_malloc();
-
 	/// The static check of one configuration.
 	struct StaticResult
 	{
 		/// det J <= threshold somewhere, or the search gave up (gave_up): the element is
 		/// not certified.
 		bool invalid = false;
-		/// The search hit its depth cap, or its memory cap (1 GiB of boxes), before
-		/// deciding; counts as invalid.
+		/// The search hit its depth cap, its memory cap (1 GiB of boxes) or its iteration
+		/// cap (max_iterations) before deciding; counts as invalid.
 		bool gave_up = false;
+		/// The cap that stopped it was the iteration cap (max_iterations).
+		bool iteration_cap = false;
 		/// Reference coordinates of a vertex where det J <= threshold is certified, or,
 		/// when the search gave up, of a vertex of the deepest box a shallow search leaves
 		/// undecided; empty when valid, or when nothing is known (order 1: a constant det J).
@@ -56,14 +47,16 @@ namespace polyfem::validity
 
 	/// Certify det J > threshold over the whole element with control points rest + disp
 	/// (polyfem node order, one row per node, as local_nodes = autogen::p_nodes_*d(order)),
-	/// the sum formed in interval arithmetic.
+	/// the sum formed in interval arithmetic. max_iterations caps the boxes the search pops
+	/// (0: no cap); a search that reaches it gives up (gave_up, iteration_cap).
 	StaticResult static_check(
 		int dim, int order,
 		const Eigen::MatrixXd &local_nodes,
 		const Eigen::MatrixXd &rest,
 		const Eigen::MatrixXd &disp,
 		double threshold,
-		unsigned max_depth = default_max_depth);
+		unsigned max_depth = default_max_depth,
+		unsigned max_iterations = 0);
 
 	/// The continuous check of a step: the first time t in [0, 1] at which det J <= threshold.
 	struct ContinuousResult
@@ -121,7 +114,8 @@ namespace polyfem::validity
 		const Eigen::MatrixXd &rest_lo, const Eigen::MatrixXd &rest_hi,
 		const Eigen::MatrixXd &disp,
 		int vertex, unsigned order,
-		unsigned max_depth = default_max_depth);
+		unsigned max_depth = default_max_depth,
+		unsigned max_iterations = 0);
 
 	/// The displacements at t = 0 and t = 1 as boxes, as in continuous_check.
 	ContinuousResult continuous_check_bernstein(
