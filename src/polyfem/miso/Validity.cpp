@@ -12,6 +12,7 @@
 
 #include <miso2/Convert.hpp>
 #include <miso2/Degenerate.hpp>
+#include <miso2/NodeOrder.hpp>
 #include <miso2/miso2.hpp>
 
 #include <array>
@@ -47,9 +48,9 @@ namespace polyfem::validity
 		/// nodes are checked to map onto the lattice one to one), computed once: polyfem's nodes
 		/// of one order never change, which is checked against the coordinates of the first call.
 		template <unsigned Dim, unsigned Deg>
-		const miso2::NodeOrder<Dim, Deg> &node_order(const Eigen::MatrixXd &nodes)
+		const miso2::NodeOrder<miso2::Domain<Dim>, Deg> &node_order(const Eigen::MatrixXd &nodes)
 		{
-			using Order = miso2::NodeOrder<Dim, Deg>;
+			using Order = miso2::NodeOrder<miso2::Domain<Dim>, Deg>;
 			if (nodes.rows() != Order::size || nodes.cols() != Dim)
 				throw std::invalid_argument("validity: " + std::to_string(nodes.rows()) + "x" + std::to_string(nodes.cols()) + " node coordinates for a " + element_name(Dim, Deg));
 			static const Eigen::MatrixXd first = nodes;
@@ -103,7 +104,7 @@ namespace polyfem::validity
 		{
 			static constexpr unsigned N = n_nodes<Dim, Deg>;
 			/// polyfem's node order on miso's lattice.
-			using Order = miso2::NodeOrder<Dim, Deg>;
+			using Order = miso2::NodeOrder<miso2::Domain<Dim>, Deg>;
 			/// The reference simplex, and the reference simplex times [0, 1].
 			using Space = miso2::Domain<Dim>;
 			using SpaceTime = miso2::Domain<Dim, 1>;
