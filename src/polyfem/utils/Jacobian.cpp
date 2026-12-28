@@ -19,9 +19,9 @@
 #include <sstream>
 
 #ifdef POLYFEM_WITH_MISO
-// The checks themselves, posed on miso2 one element at a time; this file maps
+// The checks themselves, posed on miso one element at a time; this file maps
 // polyfem's meshes, control points and refinement trees onto them.
-#include <polyfem/miso2/Validity.hpp>
+#include <polyfem/miso/Validity.hpp>
 #endif
 
 using namespace polyfem::assembler;
@@ -505,10 +505,10 @@ namespace polyfem::utils
 		void check_supported(const int dim, const int order)
 		{
 			// The checks' unit and this one must free each other's Eigen objects the same way
-			// (src/polyfem/miso2/CMakeLists.txt); a mismatch would corrupt the heap silently.
+			// (src/polyfem/miso/CMakeLists.txt); a mismatch would corrupt the heap silently.
 			static const bool same_allocator = validity::checks_use_plain_malloc() == validity::eigen_plain_malloc;
 			if (!same_allocator)
-				log_and_throw_error("Conservative Jacobian checks: src/polyfem/miso2 and the rest of polyfem see different Eigen allocators (EIGEN_DONT_VECTORIZE / alignment); see src/polyfem/miso2/CMakeLists.txt");
+				log_and_throw_error("Conservative Jacobian checks: src/polyfem/miso and the rest of polyfem see different Eigen allocators (EIGEN_DONT_VECTORIZE / alignment); see src/polyfem/miso/CMakeLists.txt");
 			if (!validity::supported(dim, order))
 				log_and_throw_error(
 					"Conservative Jacobian check does not support {} of order {}; "
@@ -694,7 +694,7 @@ namespace polyfem::utils
 		/// Enclosures of the Bernstein coefficients of order 3 of the geometry
 		/// of one element: its coefficients (Lagrange values or Bernstein
 		/// coefficients, each a sum of weighted nodes, enclosed), converted
-		/// and degree-elevated by miso2 in interval arithmetic.
+		/// and degree-elevated by miso in interval arithmetic.
 		std::pair<Eigen::MatrixXd, Eigen::MatrixXd> rest_bernstein_enclosure(const basis::ElementBases &gbs, const int dim)
 		{
 			const int q = gbs.bases.front().order();
@@ -902,7 +902,7 @@ namespace polyfem::utils
 			// with at most dim collapsed control points, each the edge control
 			// point next to it (at v + (w - v) / 3 for another vertex w): with k
 			// of them, J at the corner has rank at most dim - k and det J
-			// vanishes there to order k, the known zero declared to miso2.
+			// vanishes there to order k, the known zero declared to miso.
 			const Eigen::MatrixXd &nodes = control_point_nodes(dim, 3);
 			for (size_t e = 0; e < n; ++e)
 			{
@@ -923,7 +923,7 @@ namespace polyfem::utils
 						log_and_throw_error("Element {}: collapsed control point {} is not next to vertex {} on an edge", e, near, c.vertex);
 				}
 			}
-			// A marked leaf is compared with 0 (miso2's degenerateAt), and at a
+			// A marked leaf is compared with 0 (miso's degenerateAt), and at a
 			// collapsed corner det J is 0, so no other threshold can hold there.
 			if (threshold != 0)
 				log_and_throw_error("Degenerate checks compare det J with 0, not with the threshold {}: det J vanishes at a collapsed corner", threshold);

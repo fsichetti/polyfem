@@ -1,14 +1,14 @@
-// The conservative Jacobian checks posed on miso2 (see Validity.hpp). One element at a
+// The conservative Jacobian checks posed on miso (see Validity.hpp). One element at a
 // time: its coordinate maps are built in Bernstein form from the control points
 // (fromLagrange, or fromBernstein when the control points are Bernstein coefficients),
-// det J by miso2's combinators (derivative, products), and then
+// det J by miso's combinators (derivative, products), and then
 //  - static: solve(det J <= threshold) with findOne over the reference simplex;
 //  - continuous: minimize t subject to det J <= threshold on simplex x [0, 1], the
 //    t-elimination (the map is linear in t).
-// This is the same posing as miso2's examples/cgv.cpp, with polyfem's node order mapped
-// onto miso2's Bernstein lattice from the node coordinates. An element with a collapsed
+// This is the same posing as miso's examples/cgv.cpp, with polyfem's node order mapped
+// onto miso's Bernstein lattice from the node coordinates. An element with a collapsed
 // corner declares det J's known zero there (degenerateAt) and runs the same searches.
-#include <polyfem/miso2/Validity.hpp>
+#include <polyfem/miso/Validity.hpp>
 
 #include <miso2/Convert.hpp>
 #include <miso2/Degenerate.hpp>
@@ -64,7 +64,7 @@ namespace polyfem::validity
 			return alpha;
 		}
 
-		/// polyfem node i -> miso2 lattice index, from the node coordinates
+		/// polyfem node i -> miso lattice index, from the node coordinates
 		/// (lattice_multi_index). Checked to be a bijection.
 		template <unsigned Dim, unsigned Deg>
 		std::array<unsigned, n_nodes<Dim, Deg>> compute_permutation(const Eigen::MatrixXd &nodes)
@@ -97,7 +97,7 @@ namespace polyfem::validity
 			return perm;
 		}
 
-		/// miso2's corner index of polyfem node `vertex`, which must be a vertex of the
+		/// miso's corner index of polyfem node `vertex`, which must be a vertex of the
 		/// simplex: the index c of the barycentric coordinate that is 1 there (c < Dim the
 		/// Cartesian vertex e_c, c = Dim the origin), which is where the lattice multi-index
 		/// of the node is Deg e_c.
@@ -113,7 +113,7 @@ namespace polyfem::validity
 			throw std::invalid_argument("validity: node " + std::to_string(vertex) + " of a " + element_name(Dim, Deg) + " is not a vertex, so it cannot carry a known zero");
 		}
 
-		/// The first Dim entries of a miso2 witness as a row vector.
+		/// The first Dim entries of a miso witness as a row vector.
 		template <unsigned Dim>
 		Eigen::RowVectorXd point(const std::array<double, miso2::maxDimension> &w)
 		{
@@ -244,7 +244,7 @@ namespace polyfem::validity
 			/// The basis table of the det J shape at the points uv (one per row, Cartesian), built
 			/// once per point set and thread: the energy evaluates every element at the same
 			/// quadrature points, and at a few refined rules besides, so the sets are few and the
-			/// table makes an evaluation one dot product per point (miso2 EvaluationTable). Per
+			/// table makes an evaluation one dot product per point (miso EvaluationTable). Per
 			/// thread so that the parallel energy evaluation takes no lock (a table costs about
 			/// 20 us per point to build, once).
 			template <typename Det>
@@ -264,7 +264,7 @@ namespace polyfem::validity
 			}
 
 			/// Enclosures of det J at the reference points uv (one per row), as the energy needs
-			/// them: miso2's evaluation of the Bernstein form at the table's points, which encloses
+			/// them: miso's evaluation of the Bernstein form at the table's points, which encloses
 			/// the exact points (the last barycentric coordinate is formed in intervals) and covers
 			/// the coefficients' error.
 			template <typename Det>
