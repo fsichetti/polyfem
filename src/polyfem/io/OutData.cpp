@@ -3035,7 +3035,7 @@ namespace polyfem::io
 			const int n_nodes = *std::max_element(degenerate->dofs.begin(), degenerate->dofs.end()) + 1;
 			const Eigen::VectorXd zero = Eigen::VectorXd::Zero(n_nodes * degenerate->dim);
 			const auto [valid, id, tree] = utils::is_valid(
-				degenerate->dim, {}, gbases, zero, 0, utils::conservative_default_max_depth, nullptr, degenerate);
+				degenerate->dim, {}, gbases, zero, 0, utils::conservative_default_max_depth, utils::conservative_default_max_iter, nullptr, degenerate);
 			if (!valid)
 			{
 				++n_flipped;

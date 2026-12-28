@@ -5,8 +5,8 @@
 //  - static: solve(det J <= threshold) with findOne over the reference simplex;
 //  - continuous: minimize t subject to det J <= threshold on simplex x [0, 1], the
 //    t-elimination (the map is linear in t).
-// This is the same posing as miso's examples/cgv.cpp, with polyfem's node order mapped
-// onto miso's Bernstein lattice from the node coordinates. An element with a collapsed
+// This is the same formulation as miso's examples/cgv.cpp, with polyfem's node order mapped
+// onto miso's Bernstein lattice from the node coordinates (miso's NodeOrder). An element with a collapsed
 // corner declares det J's known zero there (degenerateAt) and runs the same searches.
 #include <polyfem/miso/Validity.hpp>
 
@@ -42,75 +42,49 @@ namespace polyfem::validity
 		template <unsigned Dim, unsigned Deg>
 		constexpr unsigned n_nodes = miso2::binomial(Deg + Dim, Dim);
 
-		/// The lattice multi-index of polyfem node i, from its coordinates: node i sits at
-		/// alpha / Deg with alpha_c = Deg x_c for c < Dim and the last part the remainder.
+		/// polyfem's order of the nodes of a (Dim, Deg) simplex element as a miso NodeOrder, from
+		/// the node coordinates (each node is rounded to the lattice node it sits on, and the
+		/// nodes are checked to map onto the lattice one to one), computed once: polyfem's nodes
+		/// of one order never change, which is checked against the coordinates of the first call.
 		template <unsigned Dim, unsigned Deg>
-		std::array<unsigned, Dim + 1> lattice_multi_index(const Eigen::MatrixXd &nodes, const unsigned i)
+		const miso2::NodeOrder<Dim, Deg> &node_order(const Eigen::MatrixXd &nodes)
 		{
-			std::array<unsigned, Dim + 1> alpha{};
-			unsigned sum = 0;
-			for (unsigned c = 0; c < Dim; ++c)
-			{
-				const double scaled = Deg * nodes(i, c);
-				const double a = std::round(scaled);
-				if (!(a >= 0) || std::abs(scaled - a) > 1e-9)
-					throw std::invalid_argument("validity: node " + std::to_string(i) + " of a " + element_name(Dim, Deg) + " is not on the principal lattice");
-				alpha[c] = static_cast<unsigned>(a);
-				sum += alpha[c];
-			}
-			if (sum > Deg)
-				throw std::invalid_argument("validity: node " + std::to_string(i) + " of a " + element_name(Dim, Deg) + " lies outside the reference simplex");
-			alpha[Dim] = Deg - sum;
-			return alpha;
-		}
-
-		/// polyfem node i -> miso lattice index, from the node coordinates
-		/// (lattice_multi_index). Checked to be a bijection.
-		template <unsigned Dim, unsigned Deg>
-		std::array<unsigned, n_nodes<Dim, Deg>> compute_permutation(const Eigen::MatrixXd &nodes)
-		{
-			constexpr unsigned N = n_nodes<Dim, Deg>;
-			if (nodes.rows() != N || nodes.cols() != Dim)
+			using Order = miso2::NodeOrder<Dim, Deg>;
+			if (nodes.rows() != Order::size || nodes.cols() != Dim)
 				throw std::invalid_argument("validity: " + std::to_string(nodes.rows()) + "x" + std::to_string(nodes.cols()) + " node coordinates for a " + element_name(Dim, Deg));
-			std::array<unsigned, N> perm{};
-			std::array<bool, N> seen{};
-			for (unsigned i = 0; i < N; ++i)
-			{
-				const unsigned k = miso2::latticeIndex<Dim, Deg>(lattice_multi_index<Dim, Deg>(nodes, i));
-				if (k >= N || seen[k])
-					throw std::invalid_argument("validity: the nodes of a " + element_name(Dim, Deg) + " do not map onto the lattice one to one");
-				seen[k] = true;
-				perm[i] = k;
-			}
-			return perm;
-		}
-
-		/// The permutation of (Dim, Deg), computed once: polyfem's nodes of one order never
-		/// change, which is checked against the coordinates of the first call.
-		template <unsigned Dim, unsigned Deg>
-		const std::array<unsigned, n_nodes<Dim, Deg>> &permutation(const Eigen::MatrixXd &nodes)
-		{
 			static const Eigen::MatrixXd first = nodes;
-			static const auto perm = compute_permutation<Dim, Deg>(first);
-			if (nodes.rows() != first.rows() || nodes.cols() != first.cols() || !(nodes.array() == first.array()).all())
+			static const Order ordering = [] {
+				std::array<std::array<double, Dim>, Order::size> points{};
+				for (unsigned i = 0; i < Order::size; ++i)
+					for (unsigned c = 0; c < Dim; ++c)
+						points[i][c] = first(i, c);
+				try
+				{
+					return Order::fromCartesian(points);
+				}
+				catch (const std::invalid_argument &e)
+				{
+					throw std::invalid_argument("validity: the nodes of a " + element_name(Dim, Deg) + " do not map onto the lattice one to one (" + e.what() + ")");
+				}
+			}();
+			if (!(nodes.array() == first.array()).all())
 				throw std::invalid_argument("validity: the node coordinates of a " + element_name(Dim, Deg) + " differ from an earlier call");
-			return perm;
+			return ordering;
 		}
 
 		/// miso's corner index of polyfem node `vertex`, which must be a vertex of the
-		/// simplex: the index c of the barycentric coordinate that is 1 there (c < Dim the
-		/// Cartesian vertex e_c, c = Dim the origin), which is where the lattice multi-index
-		/// of the node is Deg e_c.
+		/// simplex: the index of the barycentric coordinate that is 1 there (c < Dim the
+		/// Cartesian vertex e_c, c = Dim the origin).
 		template <unsigned Dim, unsigned Deg>
 		unsigned corner_of(const Eigen::MatrixXd &nodes, const int vertex)
 		{
-			if (vertex < 0 || static_cast<unsigned>(vertex) >= n_nodes<Dim, Deg> || nodes.rows() != n_nodes<Dim, Deg> || nodes.cols() != Dim)
+			const auto &ordering = node_order<Dim, Deg>(nodes);
+			if (vertex < 0 || static_cast<unsigned>(vertex) >= n_nodes<Dim, Deg>)
 				throw std::invalid_argument("validity: no node " + std::to_string(vertex) + " in a " + element_name(Dim, Deg));
-			const auto alpha = lattice_multi_index<Dim, Deg>(nodes, static_cast<unsigned>(vertex));
-			for (unsigned c = 0; c <= Dim; ++c)
-				if (alpha[c] == Deg)
-					return c;
-			throw std::invalid_argument("validity: node " + std::to_string(vertex) + " of a " + element_name(Dim, Deg) + " is not a vertex, so it cannot carry a known zero");
+			const unsigned c = ordering.vertex(static_cast<unsigned>(vertex));
+			if (c == ~0u)
+				throw std::invalid_argument("validity: node " + std::to_string(vertex) + " of a " + element_name(Dim, Deg) + " is not a vertex, so it cannot carry a known zero");
+			return c;
 		}
 
 		/// The first Dim entries of a miso witness as a row vector.
@@ -128,6 +102,8 @@ namespace polyfem::validity
 		struct Element
 		{
 			static constexpr unsigned N = n_nodes<Dim, Deg>;
+			/// polyfem's node order on miso's lattice.
+			using Order = miso2::NodeOrder<Dim, Deg>;
 			/// The reference simplex, and the reference simplex times [0, 1].
 			using Space = miso2::Domain<Dim>;
 			using SpaceTime = miso2::Domain<Dim, 1>;
@@ -156,12 +132,12 @@ namespace polyfem::validity
 
 			/// Coordinate c of the static map: nodal values rest + disp, summed in interval
 			/// arithmetic, in lattice order, then the Lagrange interpolant in Bernstein form.
-			static Map coordinate(const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp, const unsigned c, const std::array<unsigned, N> &perm)
+			static Map coordinate(const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp, const unsigned c, const Order &ordering)
 			{
 				miso2::IntervalVector<N> v;
 				miso2::roundUpward([&] {
 					for (unsigned i = 0; i < N; ++i)
-						v[perm[i]] = Interval(rest(i, c)) + Interval(disp(i, c));
+						v[ordering.toLattice[i]] = Interval(rest(i, c)) + Interval(disp(i, c));
 				});
 				return miso2::fromLagrange<Map>(v);
 			}
@@ -173,14 +149,14 @@ namespace polyfem::validity
 				const Eigen::MatrixXd &rest,
 				const Eigen::MatrixXd &d0_lo, const Eigen::MatrixXd &d0_hi,
 				const Eigen::MatrixXd &d1_lo, const Eigen::MatrixXd &d1_hi,
-				const unsigned c, const std::array<unsigned, N> &perm)
+				const unsigned c, const Order &ordering)
 			{
 				miso2::IntervalVector<2 * N> v;
 				miso2::roundUpward([&] {
 					for (unsigned i = 0; i < N; ++i)
 					{
-						v[2 * perm[i]] = Interval(rest(i, c)) + Interval(d0_lo(i, c), d0_hi(i, c));
-						v[2 * perm[i] + 1] = Interval(rest(i, c)) + Interval(d1_lo(i, c), d1_hi(i, c));
+						v[2 * ordering.toLattice[i]] = Interval(rest(i, c)) + Interval(d0_lo(i, c), d0_hi(i, c));
+						v[2 * ordering.toLattice[i] + 1] = Interval(rest(i, c)) + Interval(d1_lo(i, c), d1_hi(i, c));
 					}
 				});
 				return miso2::fromLagrange<MovingMap>(v);
@@ -188,12 +164,12 @@ namespace polyfem::validity
 
 			/// Coordinate c of the map from Bernstein coefficients in [lo, hi] plus disp (the
 			/// control points of a DegenerateMesh), summed in interval arithmetic.
-			static Map bernstein_coordinate(const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp, const unsigned c, const std::array<unsigned, N> &perm)
+			static Map bernstein_coordinate(const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp, const unsigned c, const Order &ordering)
 			{
 				miso2::IntervalVector<N> v;
 				miso2::roundUpward([&] {
 					for (unsigned i = 0; i < N; ++i)
-						v[perm[i]] = Interval(lo(i, c), hi(i, c)) + Interval(disp(i, c));
+						v[ordering.toLattice[i]] = Interval(lo(i, c), hi(i, c)) + Interval(disp(i, c));
 				});
 				return Map::fromBernstein(v);
 			}
@@ -206,14 +182,14 @@ namespace polyfem::validity
 				const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi,
 				const Eigen::MatrixXd &d0_lo, const Eigen::MatrixXd &d0_hi,
 				const Eigen::MatrixXd &d1_lo, const Eigen::MatrixXd &d1_hi,
-				const unsigned c, const std::array<unsigned, N> &perm)
+				const unsigned c, const Order &ordering)
 			{
 				miso2::IntervalVector<2 * N> v;
 				miso2::roundUpward([&] {
 					for (unsigned i = 0; i < N; ++i)
 					{
-						v[2 * perm[i]] = Interval(lo(i, c), hi(i, c)) + Interval(d0_lo(i, c), d0_hi(i, c));
-						v[2 * perm[i] + 1] = Interval(lo(i, c), hi(i, c)) + Interval(d1_lo(i, c), d1_hi(i, c));
+						v[2 * ordering.toLattice[i]] = Interval(lo(i, c), hi(i, c)) + Interval(d0_lo(i, c), d0_hi(i, c));
+						v[2 * ordering.toLattice[i] + 1] = Interval(lo(i, c), hi(i, c)) + Interval(d1_lo(i, c), d1_hi(i, c));
 					}
 				});
 				return MovingMap::fromBernstein(v);
@@ -223,21 +199,21 @@ namespace polyfem::validity
 			/// size check of the enclosures.
 			static std::array<Map, Dim> bernstein_coordinates(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp)
 			{
-				const auto &perm = permutation<Dim, Deg>(nodes);
+				const auto &ordering = node_order<Dim, Deg>(nodes);
 				if (lo.rows() != N || lo.cols() != Dim || hi.rows() != N || hi.cols() != Dim || disp.rows() != N || disp.cols() != Dim)
 					throw std::invalid_argument("validity: control points of the wrong size for a " + element_name(Dim, Deg));
 				std::array<Map, Dim> x;
 				for (unsigned c = 0; c < Dim; ++c)
-					x[c] = bernstein_coordinate(lo, hi, disp, c, perm);
+					x[c] = bernstein_coordinate(lo, hi, disp, c, ordering);
 				return x;
 			}
 
 			static std::array<Map, Dim> coordinates(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp)
 			{
-				const auto &perm = permutation<Dim, Deg>(nodes);
+				const auto &ordering = node_order<Dim, Deg>(nodes);
 				std::array<Map, Dim> x;
 				for (unsigned c = 0; c < Dim; ++c)
-					x[c] = coordinate(rest, disp, c, perm);
+					x[c] = coordinate(rest, disp, c, ordering);
 				return x;
 			}
 
@@ -294,16 +270,18 @@ namespace polyfem::validity
 			/// (h its handle; leaves(det), or leaves(degenerateAt(det, ...)) for a known zero at
 			/// corner `excluded` of the simplex, -1 for none): the first vertex found with
 			/// det J <= threshold is the witness; rejecting every box certifies the element; the
-			/// depth cap and the memory cap (Parameters::maxMemory, 1 GiB of regions and stack, so
-			/// a det J flat at the threshold over a region cannot grow without bound) make it give
-			/// up, which counts as invalid.
+			/// depth cap, the memory cap (Parameters::maxMemory, 1 GiB of regions and stack, so a
+			/// det J flat at the threshold over a region cannot grow without bound) and the
+			/// iteration cap (Parameters::maxIterations, the boxes popped) make it give up, which
+			/// counts as invalid.
 			template <typename Det, typename Leaves, typename Handle>
-			static StaticResult static_search(const Det &det, const Leaves &m, const Handle &h, const double threshold, const unsigned max_depth, const int excluded)
+			static StaticResult static_search(const Det &det, const Leaves &m, const Handle &h, const double threshold, const unsigned max_depth, const unsigned max_iterations, const int excluded)
 			{
 				StaticResult r;
 				miso2::Parameters params;
 				params.findOne = true;
 				params.maxDepth = max_depth;
+				params.maxIterations = max_iterations;
 				const auto s = miso2::solve(m, params, h <= threshold);
 				r.boxes = s.boxes;
 				if (s.found)
@@ -318,6 +296,7 @@ namespace polyfem::validity
 				// undecided, at the vertex where det J reaches lowest, never the known zero
 				// (the search never samples it, and det J is 0 there by construction).
 				r.invalid = r.gave_up = true;
+				r.iteration_cap = s.iterationCapReached;
 				if (s.regions.empty())
 					return r;
 				const auto *deepest = &s.regions.front();
@@ -346,7 +325,7 @@ namespace polyfem::validity
 				return r;
 			}
 
-			static StaticResult static_check(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp, const double threshold, const unsigned max_depth)
+			static StaticResult static_check(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp, const double threshold, const unsigned max_depth, const unsigned max_iterations)
 			{
 				const auto det = det_jacobian(coordinates(nodes, rest, disp));
 				if constexpr (Deg == 1)
@@ -360,7 +339,7 @@ namespace polyfem::validity
 				else
 				{
 					auto [m, h] = miso2::leaves(det);
-					return static_search(det, m, h, threshold, max_depth, -1);
+					return static_search(det, m, h, threshold, max_depth, max_iterations, -1);
 				}
 			}
 
@@ -372,12 +351,12 @@ namespace polyfem::validity
 				return order > 0 ? corner_of<Dim, Deg>(nodes, vertex) : 0;
 			}
 
-			static StaticResult static_check_bernstein(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp, const int vertex, const unsigned order, const unsigned max_depth)
+			static StaticResult static_check_bernstein(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp, const int vertex, const unsigned order, const unsigned max_depth, const unsigned max_iterations)
 			{
 				const unsigned corner = known_zero_corner(nodes, vertex, order);
 				const auto det = det_jacobian(bernstein_coordinates(nodes, lo, hi, disp));
 				auto [m, h] = miso2::leaves(miso2::degenerateAt(det, 0, corner, order));
-				return static_search(det, m, h, 0., max_depth, order > 0 ? int(corner) : -1);
+				return static_search(det, m, h, 0., max_depth, max_iterations, order > 0 ? int(corner) : -1);
 			}
 
 			/// The first t with det J <= threshold: minimize t on the leaves m of det (h its handle)
@@ -421,10 +400,10 @@ namespace polyfem::validity
 				const double threshold, const double gap, const unsigned max_depth, const unsigned max_iterations)
 			{
 				check_gap(gap);
-				const auto &perm = permutation<Dim, Deg>(nodes);
+				const auto &ordering = node_order<Dim, Deg>(nodes);
 				std::array<MovingMap, Dim> x;
 				for (unsigned c = 0; c < Dim; ++c)
-					x[c] = moving_coordinate(rest, d0_lo, d0_hi, d1_lo, d1_hi, c, perm);
+					x[c] = moving_coordinate(rest, d0_lo, d0_hi, d1_lo, d1_hi, c, ordering);
 				const auto det = det_jacobian(x);
 				auto [m, h, t] = miso2::leaves(det, miso2::variable<SpaceTime, 1, 0>());
 				return continuous_search(m, h, t, threshold, gap, max_depth, max_iterations);
@@ -438,13 +417,13 @@ namespace polyfem::validity
 			{
 				check_gap(gap);
 				const unsigned corner = known_zero_corner(nodes, vertex, order);
-				const auto &perm = permutation<Dim, Deg>(nodes);
+				const auto &ordering = node_order<Dim, Deg>(nodes);
 				for (const Eigen::MatrixXd *b : {&lo, &hi, &d0_lo, &d0_hi, &d1_lo, &d1_hi})
 					if (b->rows() != N || b->cols() != Dim)
 						throw std::invalid_argument("validity: control points of the wrong size for a " + element_name(Dim, Deg));
 				std::array<MovingMap, Dim> x;
 				for (unsigned c = 0; c < Dim; ++c)
-					x[c] = moving_bernstein_coordinate(lo, hi, d0_lo, d0_hi, d1_lo, d1_hi, c, perm);
+					x[c] = moving_bernstein_coordinate(lo, hi, d0_lo, d0_hi, d1_lo, d1_hi, c, ordering);
 				const auto det = det_jacobian(x);
 				auto [m, h, t] = miso2::leaves(miso2::degenerateAt(det, 0, corner, order), miso2::variable<SpaceTime, 1, 0>());
 				return continuous_search(m, h, t, 0., gap, max_depth, max_iterations);
@@ -458,8 +437,8 @@ namespace polyfem::validity
 			{
 				static_assert(Deg <= 3, "a map of order at most 3 is elevated to a cubic");
 				using Cubic = miso2::Polynomial<Space, 3>;
-				const auto &perm = permutation<Dim, Deg>(nodes);
-				const auto &perm3 = permutation<Dim, 3>(nodes3);
+				const auto &ordering = node_order<Dim, Deg>(nodes);
+				const auto &ordering3 = node_order<Dim, 3>(nodes3);
 				constexpr unsigned N3 = n_nodes<Dim, 3>;
 				if (lo.rows() != N || lo.cols() != Dim || hi.rows() != N || hi.cols() != Dim)
 					throw std::invalid_argument("validity: coefficient enclosures of the wrong size for a " + element_name(Dim, Deg));
@@ -469,15 +448,15 @@ namespace polyfem::validity
 					miso2::IntervalVector<N> v;
 					miso2::roundUpward([&] {
 						for (unsigned i = 0; i < N; ++i)
-							v[perm[i]] = Interval(lo(i, c), hi(i, c));
+							v[ordering.toLattice[i]] = Interval(lo(i, c), hi(i, c));
 					});
 					const Map p = bernstein ? Map::fromBernstein(v) : miso2::fromLagrange<Map>(v);
 					const Cubic q = miso2::elevate<3>(p);
-					const auto b = q.bernstein();
+					const auto b = ordering3.toNodeOrder(q.bernstein());
 					for (unsigned i = 0; i < N3; ++i)
 					{
-						out_lo(i, c) = lower(b[perm3[i]]);
-						out_hi(i, c) = upper(b[perm3[i]]);
+						out_lo(i, c) = lower(b[i]);
+						out_hi(i, c) = upper(b[i]);
 					}
 				}
 				return {out_lo, out_hi};
@@ -557,11 +536,6 @@ namespace polyfem::validity
 		}
 	} // namespace
 
-	bool checks_use_plain_malloc()
-	{
-		return eigen_plain_malloc; // this unit's Eigen
-	}
-
 	bool supported(const int dim, const int order)
 	{
 		return (dim == 2 || dim == 3) && order >= 1 && order <= 4;
@@ -573,11 +547,12 @@ namespace polyfem::validity
 		const Eigen::MatrixXd &rest,
 		const Eigen::MatrixXd &disp,
 		const double threshold,
-		const unsigned max_depth)
+		const unsigned max_depth,
+		const unsigned max_iterations)
 	{
 		check_depth(max_depth);
 		return dispatch(dim, order, [&](auto element) {
-			return decltype(element)::static_check(local_nodes, rest, disp, threshold, max_depth);
+			return decltype(element)::static_check(local_nodes, rest, disp, threshold, max_depth, max_iterations);
 		});
 	}
 
@@ -629,11 +604,12 @@ namespace polyfem::validity
 		const Eigen::MatrixXd &rest_lo, const Eigen::MatrixXd &rest_hi,
 		const Eigen::MatrixXd &disp,
 		const int vertex, const unsigned order,
-		const unsigned max_depth)
+		const unsigned max_depth,
+		const unsigned max_iterations)
 	{
 		check_depth(max_depth);
 		return dispatch_p3(dim, [&](auto element) {
-			return decltype(element)::static_check_bernstein(local_nodes, rest_lo, rest_hi, disp, vertex, order, max_depth);
+			return decltype(element)::static_check_bernstein(local_nodes, rest_lo, rest_hi, disp, vertex, order, max_depth, max_iterations);
 		});
 	}
 

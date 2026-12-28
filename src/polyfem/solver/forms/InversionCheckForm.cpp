@@ -37,7 +37,7 @@ namespace polyfem::solver
 			return;
 		const auto [isvalid, id, tree] = is_valid(
 			dim(), bases_, geom_bases_, Eigen::VectorXd::Zero(n_bases_ * dim()),
-			jacobian_threshold_, max_depth_, &rest_nodes_, degenerate_.get());
+			jacobian_threshold_, max_depth_, max_iter_, &rest_nodes_, degenerate_.get());
 		if (!isvalid)
 			log_and_throw_error("Initial state has inverted elements (element {})!", id);
 		rest_validated_ = true;
@@ -58,7 +58,7 @@ namespace polyfem::solver
 		{
 			POLYFEM_SCOPED_TIMER("Static Jacobian Check", check_time);
 			std::tie(isvalid, id, witness) = is_valid(
-				dim(), bases_, geom_bases_, x1, jacobian_threshold_, max_depth_, &rest_nodes_, degenerate_.get());
+				dim(), bases_, geom_bases_, x1, jacobian_threshold_, max_depth_, max_iter_, &rest_nodes_, degenerate_.get());
 		}
 		check_time_ += check_time;
 		++check_calls_;
@@ -110,7 +110,7 @@ namespace polyfem::solver
 		// Whole configurations (the augmented Lagrangian solver's projections).
 		validate_rest();
 		const auto [isvalid, id, tree] = is_valid(
-			dim(), bases_, geom_bases_, x1, jacobian_threshold_, max_depth_, &rest_nodes_, degenerate_.get());
+			dim(), bases_, geom_bases_, x1, jacobian_threshold_, max_depth_, max_iter_, &rest_nodes_, degenerate_.get());
 		return isvalid;
 	}
 

@@ -504,11 +504,6 @@ namespace polyfem::utils
 		/// order) lands here.
 		void check_supported(const int dim, const int order)
 		{
-			// The checks' unit and this one must free each other's Eigen objects the same way
-			// (src/polyfem/miso/CMakeLists.txt); a mismatch would corrupt the heap silently.
-			static const bool same_allocator = validity::checks_use_plain_malloc() == validity::eigen_plain_malloc;
-			if (!same_allocator)
-				log_and_throw_error("Conservative Jacobian checks: src/polyfem/miso and the rest of polyfem see different Eigen allocators (EIGEN_DONT_VECTORIZE / alignment); see src/polyfem/miso/CMakeLists.txt");
 			if (!validity::supported(dim, order))
 				log_and_throw_error(
 					"Conservative Jacobian check does not support {} of order {}; "
@@ -857,6 +852,7 @@ namespace polyfem::utils
 			const Eigen::VectorXd &u,
 			const double threshold,
 			const unsigned max_depth,
+			const unsigned max_iter,
 			const Eigen::MatrixXd *rest)
 		{
 			const int order = control_point_order(bases, gbases);
@@ -875,7 +871,7 @@ namespace polyfem::utils
 			maybe_parallel_for(n_elem, [&](int start, int end, int /*thread_id*/) {
 				for (int e = start; e < end; ++e)
 					results[e] = validity::static_check(
-						dim, order, local_pts, r.middleRows(e * n_per, n_per), d.middleRows(e * n_per, n_per), threshold, max_depth);
+						dim, order, local_pts, r.middleRows(e * n_per, n_per), d.middleRows(e * n_per, n_per), threshold, max_depth, max_iter);
 			});
 			return results;
 		}
@@ -967,7 +963,8 @@ namespace polyfem::utils
 			const size_t n_gbases,
 			const Eigen::VectorXd &u,
 			const double threshold,
-			const unsigned max_depth)
+			const unsigned max_depth,
+			const unsigned max_iter)
 		{
 			check_degenerate_mesh(m, dim, n_bases, n_gbases, u, threshold, max_depth);
 			const Eigen::MatrixXd d = degenerate_displacement(m, u);
@@ -982,7 +979,7 @@ namespace polyfem::utils
 					const DegenerateCorner &c = m.corners[e];
 					results[e] = validity::static_check_bernstein(
 						dim, local_pts, m.rest_lo.middleRows(e * n_per, n_per), m.rest_hi.middleRows(e * n_per, n_per), d.middleRows(e * n_per, n_per),
-						c.vertex, static_cast<unsigned>(c.near_nodes.size()), max_depth);
+						c.vertex, static_cast<unsigned>(c.near_nodes.size()), max_depth, max_iter);
 				}
 			});
 			return results;
@@ -1038,14 +1035,15 @@ namespace polyfem::utils
 		const std::vector<basis::ElementBases> &gbases,
 		const Eigen::VectorXd &u,
 		const unsigned max_depth,
+		const unsigned max_iter,
 		const Eigen::MatrixXd *rest,
 		const DegenerateMesh *degenerate)
 	{
 		std::vector<int> invalidList;
 #ifdef POLYFEM_WITH_MISO
 		const auto results = degenerate && !degenerate->empty()
-								 ? degenerate_static_checks(*degenerate, dim, bases.size(), gbases.size(), u, 0., max_depth)
-								 : static_checks(dim, bases, gbases, u, 0., max_depth, rest);
+								 ? degenerate_static_checks(*degenerate, dim, bases.size(), gbases.size(), u, 0., max_depth, max_iter)
+								 : static_checks(dim, bases, gbases, u, 0., max_depth, max_iter, rest);
 		int gave_up = 0;
 		for (int e = 0; e < (int)results.size(); ++e)
 		{
@@ -1054,7 +1052,7 @@ namespace polyfem::utils
 			gave_up += results[e].gave_up;
 		}
 		if (gave_up > 0)
-			logger().warn("Jacobian check gave up on {} elements at the depth cap {} or the memory cap; they count as invalid", gave_up, max_depth);
+			logger().warn("Jacobian check gave up on {} elements at the depth cap {}, the iteration cap {} or the memory cap; they count as invalid", gave_up, max_depth, max_iter);
 #else
 		log_and_throw_error("Enable Bezier or Miso library to allow robust Jacobian check!");
 #endif
@@ -1069,19 +1067,25 @@ namespace polyfem::utils
 		const Eigen::VectorXd &u,
 		const double threshold,
 		const unsigned max_depth,
+		const unsigned max_iter,
 		const Eigen::MatrixXd *rest,
 		const DegenerateMesh *degenerate)
 	{
 #ifdef POLYFEM_WITH_MISO
 		const auto results = degenerate && !degenerate->empty()
-								 ? degenerate_static_checks(*degenerate, dim, bases.size(), gbases.size(), u, threshold, max_depth)
-								 : static_checks(dim, bases, gbases, u, threshold, max_depth, rest);
+								 ? degenerate_static_checks(*degenerate, dim, bases.size(), gbases.size(), u, threshold, max_depth, max_iter)
+								 : static_checks(dim, bases, gbases, u, threshold, max_depth, max_iter, rest);
 		for (int e = 0; e < (int)results.size(); ++e)
 		{
 			if (!results[e].invalid)
 				continue;
 			if (results[e].gave_up)
-				logger().warn("Jacobian check gave up at element {} at the depth cap {} or the memory cap; witness: the deepest undecided box", e, max_depth);
+			{
+				if (results[e].iteration_cap)
+					logger().warn("Jacobian check gave up at element {} at the iteration cap {}; witness: the deepest undecided box", e, max_iter);
+				else
+					logger().warn("Jacobian check gave up at element {} at the depth cap {} or the memory cap; witness: the deepest undecided box", e, max_depth);
+			}
 			// The tree is the path to the certified point. P1 has a constant
 			// Jacobian and no witness, and a violation at a corner is already
 			// sampled by the corner quadrature (the degenerate checks never
@@ -1097,13 +1101,13 @@ namespace polyfem::utils
 
 	std::pair<StaticJacobianStatus, Tree> check_cubic_tet_static(
 		const Eigen::MatrixXd &rest, const Eigen::MatrixXd &displacement,
-		const double threshold, const unsigned /*max_iter*/)
+		const double threshold, const unsigned max_iter)
 	{
 #ifdef POLYFEM_WITH_MISO
 		if (rest.rows() != 20 || rest.cols() != 3 || displacement.rows() != 20 || displacement.cols() != 3)
 			log_and_throw_error("check_cubic_tet_static: 20 x 3 rest and displacement matrices expected, got {} x {} and {} x {}", rest.rows(), rest.cols(), displacement.rows(), displacement.cols());
 		const validity::StaticResult result = validity::static_check(
-			3, 3, control_point_nodes(3, 3), rest, displacement, threshold, conservative_default_max_depth);
+			3, 3, control_point_nodes(3, 3), rest, displacement, threshold, conservative_default_max_depth, max_iter);
 		const StaticJacobianStatus status = result.gave_up ? StaticJacobianStatus::Inconclusive
 											: result.invalid ? StaticJacobianStatus::Invalid
 															 : StaticJacobianStatus::Valid;

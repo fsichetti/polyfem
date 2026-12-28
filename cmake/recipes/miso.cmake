@@ -23,4 +23,4 @@ if(POLYFEM_PORTABLE_BUILD AND _miso_processor MATCHES "^(x86_64|amd64)$" AND NOT
 endif()
 
 include(CPM)
-CPMAddPackage("gl:minimize-solve/miso2#2b3a0e6c7fb74b9fcf782cb08b6a0c499e65e1a4")
+CPMAddPackage("gl:minimize-solve/miso2#0ed12c0c9a36d467663b65caa0de2bee0ba76818")
