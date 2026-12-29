@@ -1,7 +1,8 @@
-// The conservative Jacobian checks posed on miso (see Validity.hpp). One element at a
-// time: its coordinate maps are built in Bernstein form from the control points
-// (fromLagrange, or fromBernstein when the control points are Bernstein coefficients),
-// det J by miso's combinators (derivative, products), and then
+// The conservative Jacobian checks formulated on miso (see Validity.hpp). One element at a
+// time: its map is built with miso's map component from the control points
+// (polynomialMap, from nodal values or from Bernstein coefficients, with polyfem's node
+// order), the map over a step is the lerp of the maps at its ends (time a last factor of
+// degree 1), det J is jacobianDeterminant, and then
 //  - static: solve(det J <= threshold) with findOne over the reference simplex;
 //  - continuous: minimize t subject to det J <= threshold on simplex x [0, 1], the
 //    t-elimination (the map is linear in t).
@@ -10,9 +11,9 @@
 // corner declares det J's known zero there (degenerateAt) and runs the same searches.
 #include <polyfem/miso/Validity.hpp>
 
-#include <miso2/Convert.hpp>
 #include <miso2/Degenerate.hpp>
 #include <miso2/NodeOrder.hpp>
+#include <miso2/PolynomialMap.hpp>
 #include <miso2/miso2.hpp>
 
 #include <array>
@@ -20,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 #include <stdexcept>
 #include <string>
@@ -98,124 +100,87 @@ namespace polyfem::validity
 			return p;
 		}
 
-		/// A simplex element of dimension Dim and order Deg, and the problems posed on it.
+		/// A simplex element of dimension Dim and order Deg, and the problems formulated on it.
 		template <unsigned Dim, unsigned Deg>
 		struct Element
 		{
 			static constexpr unsigned N = n_nodes<Dim, Deg>;
-			/// polyfem's node order on miso's lattice.
-			using Order = miso2::NodeOrder<miso2::Domain<Dim>, Deg>;
-			/// The reference simplex, and the reference simplex times [0, 1].
+			/// The reference simplex.
 			using Space = miso2::Domain<Dim>;
-			using SpaceTime = miso2::Domain<Dim, 1>;
-			/// One coordinate of the map, and of the map moving linearly in time.
+			/// One coordinate of the map, and of the map moving in straight lines over a step
+			/// (miso's lerp: time is a last factor of degree 1).
 			using Map = miso2::Polynomial<Space, Deg>;
-			using MovingMap = miso2::Polynomial<SpaceTime, Deg, 1>;
+			using MovingMap = decltype(miso2::lerp(std::declval<Map>(), std::declval<Map>()));
+			/// The reference simplex times [0, 1], the moving map's domain.
+			using SpaceTime = typename MovingMap::domain;
+			/// The values of the map's coordinates at the nodes (nodal values, or Bernstein
+			/// coefficients): per coordinate, in polyfem's node order.
+			using Values = std::array<miso2::IntervalVector<N>, Dim>;
 
-			/// det J of the map with coordinates x (static or moving): every derivative is in
-			/// factor 0, the reference simplex, along its Cartesian coordinates.
-			template <typename P>
-			static auto det_jacobian(const std::array<P, Dim> &x)
+			/// Throws unless every matrix has a row per node and a column per coordinate.
+			template <typename... M>
+			static void check_sizes(const char *what, const M &...m)
 			{
-				if constexpr (Dim == 2)
-				{
-					return miso2::derivative<0, 0>(x[0]) * miso2::derivative<0, 1>(x[1])
-						   - miso2::derivative<0, 0>(x[1]) * miso2::derivative<0, 1>(x[0]);
-				}
-				else
-				{
-					const auto a0 = miso2::derivative<0, 0>(x[0]), a1 = miso2::derivative<0, 0>(x[1]), a2 = miso2::derivative<0, 0>(x[2]);
-					const auto b0 = miso2::derivative<0, 1>(x[0]), b1 = miso2::derivative<0, 1>(x[1]), b2 = miso2::derivative<0, 1>(x[2]);
-					const auto c0 = miso2::derivative<0, 2>(x[0]), c1 = miso2::derivative<0, 2>(x[1]), c2 = miso2::derivative<0, 2>(x[2]);
-					return a0 * (b1 * c2 - b2 * c1) - a1 * (b0 * c2 - b2 * c0) + a2 * (b0 * c1 - b1 * c0);
-				}
+				if (((m.rows() != N || m.cols() != Dim) || ...))
+					throw std::invalid_argument("validity: " + std::string(what) + " of the wrong size for a " + element_name(Dim, Deg));
 			}
 
-			/// Coordinate c of the static map: nodal values rest + disp, summed in interval
-			/// arithmetic, in lattice order, then the Lagrange interpolant in Bernstein form.
-			static Map coordinate(const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp, const unsigned c, const Order &ordering)
+			/// The enclosures [lo, hi] at the nodes (rows) per coordinate (columns).
+			static Values values(const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi)
 			{
-				miso2::IntervalVector<N> v;
+				Values v;
 				miso2::roundUpward([&] {
-					for (unsigned i = 0; i < N; ++i)
-						v[ordering.toLattice[i]] = Interval(rest(i, c)) + Interval(disp(i, c));
+					for (unsigned c = 0; c < Dim; ++c)
+						for (unsigned i = 0; i < N; ++i)
+							v[c][i] = Interval(lo(i, c), hi(i, c));
 				});
-				return miso2::fromLagrange<Map>(v);
+				return v;
 			}
 
-			/// Coordinate c of the moving map: rest + [d0_lo, d0_hi] at t = 0 and rest + [d1_lo, d1_hi]
-			/// at t = 1 (the two values of each node are consecutive: the time factor is the last, of
-			/// degree 1).
-			static MovingMap moving_coordinate(
-				const Eigen::MatrixXd &rest,
+			/// The sums [a_lo, a_hi] + [b_lo, b_hi] at the nodes, in interval arithmetic.
+			static Values values(const Eigen::MatrixXd &a_lo, const Eigen::MatrixXd &a_hi, const Eigen::MatrixXd &b_lo, const Eigen::MatrixXd &b_hi)
+			{
+				Values v;
+				miso2::roundUpward([&] {
+					for (unsigned c = 0; c < Dim; ++c)
+						for (unsigned i = 0; i < N; ++i)
+							v[c][i] = Interval(a_lo(i, c), a_hi(i, c)) + Interval(b_lo(i, c), b_hi(i, c));
+				});
+				return v;
+			}
+
+			/// The map with these values at polyfem's nodes: the Lagrange interpolant of nodal
+			/// values, or the polynomial with these Bernstein coefficients (miso's polynomialMap,
+			/// which permutes the values onto its lattice with the node order).
+			template <miso2::Basis B = miso2::Basis::Lagrange>
+			static std::array<Map, Dim> map(const Eigen::MatrixXd &nodes, const Values &v)
+			{
+				return miso2::polynomialMap<Map, B>(v, node_order<Dim, Deg>(nodes));
+			}
+
+			/// The map moving in straight lines from the values a + [d0_lo, d0_hi] at t = 0 to
+			/// a + [d1_lo, d1_hi] at t = 1, a the enclosures [a_lo, a_hi] (miso's lerp).
+			template <miso2::Basis B = miso2::Basis::Lagrange>
+			static std::array<MovingMap, Dim> moving_map(
+				const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &a_lo, const Eigen::MatrixXd &a_hi,
 				const Eigen::MatrixXd &d0_lo, const Eigen::MatrixXd &d0_hi,
-				const Eigen::MatrixXd &d1_lo, const Eigen::MatrixXd &d1_hi,
-				const unsigned c, const Order &ordering)
+				const Eigen::MatrixXd &d1_lo, const Eigen::MatrixXd &d1_hi)
 			{
-				miso2::IntervalVector<2 * N> v;
-				miso2::roundUpward([&] {
-					for (unsigned i = 0; i < N; ++i)
-					{
-						v[2 * ordering.toLattice[i]] = Interval(rest(i, c)) + Interval(d0_lo(i, c), d0_hi(i, c));
-						v[2 * ordering.toLattice[i] + 1] = Interval(rest(i, c)) + Interval(d1_lo(i, c), d1_hi(i, c));
-					}
-				});
-				return miso2::fromLagrange<MovingMap>(v);
+				return miso2::lerp(map<B>(nodes, values(a_lo, a_hi, d0_lo, d0_hi)), map<B>(nodes, values(a_lo, a_hi, d1_lo, d1_hi)));
 			}
 
-			/// Coordinate c of the map from Bernstein coefficients in [lo, hi] plus disp (the
-			/// control points of a DegenerateMesh), summed in interval arithmetic.
-			static Map bernstein_coordinate(const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp, const unsigned c, const Order &ordering)
-			{
-				miso2::IntervalVector<N> v;
-				miso2::roundUpward([&] {
-					for (unsigned i = 0; i < N; ++i)
-						v[ordering.toLattice[i]] = Interval(lo(i, c), hi(i, c)) + Interval(disp(i, c));
-				});
-				return Map::fromBernstein(v);
-			}
-
-			/// Coordinate c of the moving map from Bernstein coefficients in [lo, hi] plus
-			/// [d0_lo, d0_hi] at t = 0 and [d1_lo, d1_hi] at t = 1, laid out as in
-			/// moving_coordinate (the Bernstein coefficients of degree 1 in t are the values at
-			/// the endpoints).
-			static MovingMap moving_bernstein_coordinate(
-				const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi,
-				const Eigen::MatrixXd &d0_lo, const Eigen::MatrixXd &d0_hi,
-				const Eigen::MatrixXd &d1_lo, const Eigen::MatrixXd &d1_hi,
-				const unsigned c, const Order &ordering)
-			{
-				miso2::IntervalVector<2 * N> v;
-				miso2::roundUpward([&] {
-					for (unsigned i = 0; i < N; ++i)
-					{
-						v[2 * ordering.toLattice[i]] = Interval(lo(i, c), hi(i, c)) + Interval(d0_lo(i, c), d0_hi(i, c));
-						v[2 * ordering.toLattice[i] + 1] = Interval(lo(i, c), hi(i, c)) + Interval(d1_lo(i, c), d1_hi(i, c));
-					}
-				});
-				return MovingMap::fromBernstein(v);
-			}
-
-			/// The coordinate maps from Bernstein coefficients (bernstein_coordinate), after a
-			/// size check of the enclosures.
-			static std::array<Map, Dim> bernstein_coordinates(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp)
-			{
-				const auto &ordering = node_order<Dim, Deg>(nodes);
-				if (lo.rows() != N || lo.cols() != Dim || hi.rows() != N || hi.cols() != Dim || disp.rows() != N || disp.cols() != Dim)
-					throw std::invalid_argument("validity: control points of the wrong size for a " + element_name(Dim, Deg));
-				std::array<Map, Dim> x;
-				for (unsigned c = 0; c < Dim; ++c)
-					x[c] = bernstein_coordinate(lo, hi, disp, c, ordering);
-				return x;
-			}
-
+			/// The static map from the nodal values rest + disp.
 			static std::array<Map, Dim> coordinates(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp)
 			{
-				const auto &ordering = node_order<Dim, Deg>(nodes);
-				std::array<Map, Dim> x;
-				for (unsigned c = 0; c < Dim; ++c)
-					x[c] = coordinate(rest, disp, c, ordering);
-				return x;
+				return map(nodes, values(rest, rest, disp, disp));
+			}
+
+			/// The static map from Bernstein coefficients in [lo, hi] plus disp (the control
+			/// points of a DegenerateMesh), after a size check of the enclosures.
+			static std::array<Map, Dim> bernstein_coordinates(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp)
+			{
+				check_sizes("control points", lo, hi, disp);
+				return map<miso2::Basis::Bernstein>(nodes, values(lo, hi, disp, disp));
 			}
 
 			/// The basis table of the det J shape at the points uv (one per row, Cartesian), built
@@ -264,7 +229,7 @@ namespace polyfem::validity
 
 			static std::pair<Eigen::VectorXd, Eigen::VectorXd> evaluate(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp, const Eigen::MatrixXd &uv)
 			{
-				return evaluate_at(det_jacobian(coordinates(nodes, rest, disp)), uv);
+				return evaluate_at(miso2::jacobianDeterminant(coordinates(nodes, rest, disp)), uv);
 			}
 
 			/// Is there a point with det J <= threshold? solve with findOne on the leaves m of det
@@ -328,7 +293,7 @@ namespace polyfem::validity
 
 			static StaticResult static_check(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp, const double threshold, const unsigned max_depth, const unsigned max_iterations)
 			{
-				const auto det = det_jacobian(coordinates(nodes, rest, disp));
+				const auto det = miso2::jacobianDeterminant(coordinates(nodes, rest, disp));
 				if constexpr (Deg == 1)
 				{
 					// det J is constant: valid iff its enclosure lies above the threshold
@@ -355,7 +320,7 @@ namespace polyfem::validity
 			static StaticResult static_check_bernstein(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp, const int vertex, const unsigned order, const unsigned max_depth, const unsigned max_iterations)
 			{
 				const unsigned corner = known_zero_corner(nodes, vertex, order);
-				const auto det = det_jacobian(bernstein_coordinates(nodes, lo, hi, disp));
+				const auto det = miso2::jacobianDeterminant(bernstein_coordinates(nodes, lo, hi, disp));
 				auto [m, h] = miso2::leaves(miso2::degenerateAt(det, 0, corner, order));
 				return static_search(det, m, h, 0., max_depth, max_iterations, order > 0 ? int(corner) : -1);
 			}
@@ -401,11 +366,7 @@ namespace polyfem::validity
 				const double threshold, const double gap, const unsigned max_depth, const unsigned max_iterations)
 			{
 				check_gap(gap);
-				const auto &ordering = node_order<Dim, Deg>(nodes);
-				std::array<MovingMap, Dim> x;
-				for (unsigned c = 0; c < Dim; ++c)
-					x[c] = moving_coordinate(rest, d0_lo, d0_hi, d1_lo, d1_hi, c, ordering);
-				const auto det = det_jacobian(x);
+				const auto det = miso2::jacobianDeterminant(moving_map(nodes, rest, rest, d0_lo, d0_hi, d1_lo, d1_hi));
 				auto [m, h, t] = miso2::leaves(det, miso2::variable<SpaceTime, 1, 0>());
 				return continuous_search(m, h, t, threshold, gap, max_depth, max_iterations);
 			}
@@ -418,14 +379,8 @@ namespace polyfem::validity
 			{
 				check_gap(gap);
 				const unsigned corner = known_zero_corner(nodes, vertex, order);
-				const auto &ordering = node_order<Dim, Deg>(nodes);
-				for (const Eigen::MatrixXd *b : {&lo, &hi, &d0_lo, &d0_hi, &d1_lo, &d1_hi})
-					if (b->rows() != N || b->cols() != Dim)
-						throw std::invalid_argument("validity: control points of the wrong size for a " + element_name(Dim, Deg));
-				std::array<MovingMap, Dim> x;
-				for (unsigned c = 0; c < Dim; ++c)
-					x[c] = moving_bernstein_coordinate(lo, hi, d0_lo, d0_hi, d1_lo, d1_hi, c, ordering);
-				const auto det = det_jacobian(x);
+				check_sizes("control points", lo, hi, d0_lo, d0_hi, d1_lo, d1_hi);
+				const auto det = miso2::jacobianDeterminant(moving_map<miso2::Basis::Bernstein>(nodes, lo, hi, d0_lo, d0_hi, d1_lo, d1_hi));
 				auto [m, h, t] = miso2::leaves(miso2::degenerateAt(det, 0, corner, order), miso2::variable<SpaceTime, 1, 0>());
 				return continuous_search(m, h, t, 0., gap, max_depth, max_iterations);
 			}
@@ -438,21 +393,14 @@ namespace polyfem::validity
 			{
 				static_assert(Deg <= 3, "a map of order at most 3 is elevated to a cubic");
 				using Cubic = miso2::Polynomial<Space, 3>;
-				const auto &ordering = node_order<Dim, Deg>(nodes);
 				const auto &ordering3 = node_order<Dim, 3>(nodes3);
 				constexpr unsigned N3 = n_nodes<Dim, 3>;
-				if (lo.rows() != N || lo.cols() != Dim || hi.rows() != N || hi.cols() != Dim)
-					throw std::invalid_argument("validity: coefficient enclosures of the wrong size for a " + element_name(Dim, Deg));
+				check_sizes("coefficient enclosures", lo, hi);
+				const std::array<Map, Dim> p = bernstein ? map<miso2::Basis::Bernstein>(nodes, values(lo, hi)) : map(nodes, values(lo, hi));
 				Eigen::MatrixXd out_lo(N3, Dim), out_hi(N3, Dim);
 				for (unsigned c = 0; c < Dim; ++c)
 				{
-					miso2::IntervalVector<N> v;
-					miso2::roundUpward([&] {
-						for (unsigned i = 0; i < N; ++i)
-							v[ordering.toLattice[i]] = Interval(lo(i, c), hi(i, c));
-					});
-					const Map p = bernstein ? Map::fromBernstein(v) : miso2::fromLagrange<Map>(v);
-					const Cubic q = miso2::elevate<3>(p);
+					const Cubic q = miso2::elevate<3>(p[c]);
 					const auto b = ordering3.toNodeOrder(q.bernstein());
 					for (unsigned i = 0; i < N3; ++i)
 					{
@@ -595,7 +543,7 @@ namespace polyfem::validity
 	{
 		return dispatch_p3(dim, [&](auto element) {
 			using E = decltype(element);
-			return E::evaluate_at(E::det_jacobian(E::bernstein_coordinates(local_nodes, rest_lo, rest_hi, disp)), uv);
+			return E::evaluate_at(miso2::jacobianDeterminant(E::bernstein_coordinates(local_nodes, rest_lo, rest_hi, disp)), uv);
 		});
 	}
 
