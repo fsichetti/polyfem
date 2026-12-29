@@ -20,7 +20,6 @@
 
 #include <polyfem/State.hpp>
 #include <polyfem/quadrature/Quadrature.hpp>
-#include <polyfem/solver/forms/ElasticForm.hpp>
 #include <polyfem/varforms/VarForm.hpp>
 
 #include "VarFormTestAccess.hpp"
@@ -618,7 +617,7 @@ TEST_CASE("jacobian-is-valid-thread-independent", "[jacobian]")
 TEST_CASE("jacobian-energy-sees-checked-control-points", "[jacobian]")
 {
 	// The energy's det J is evaluated on the control points the checks
-	// certify, bit for bit, whether the elastic form cached them or they are
+	// certify, bit for bit, whether the cache holds them or they are
 	// computed on the fly. Where the check accepts, the energy's J is then
 	// positive (at P1 it is the check's own interval).
 	for (const auto [dim, max_order] : {std::pair{2, 4}, std::pair{3, 3}})
@@ -632,10 +631,8 @@ TEST_CASE("jacobian-energy-sees-checked-control-points", "[jacobian]")
 			const std::vector<basis::ElementBases> &gbases = *debug.geometry_bases;
 			assembler::AssemblyValsCache cache;
 			cache.init(dim == 3, bases, gbases);
-			const solver::ElasticForm form(
-				debug.n_bases, bases, gbases, *debug.assembler, cache,
-				/*t=*/0, /*dt=*/0.001, /*is_volume=*/dim == 3, /*jacobian_threshold=*/0,
-				solver::ElementInversionCheck::ConservativeStatic);
+			// What NonlinearElasticVarForm does under conservative checks.
+			cache.set_control_points(element_control_points(dim, bases, gbases));
 
 			std::mt19937 gen(42);
 			std::uniform_real_distribution<double> dist(-1, 1);
