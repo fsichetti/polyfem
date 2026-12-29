@@ -27,6 +27,12 @@ get_target_property(_miso_eigen_definitions Eigen3::Eigen INTERFACE_COMPILE_DEFI
 if(NOT _miso_eigen_definitions MATCHES "EIGEN_DONT_VECTORIZE" AND _miso_processor MATCHES "^(x86_64|amd64)$" AND NOT TIGHT_SIMD MATCHES "^(SSE2|NONE)$")
     message(FATAL_ERROR "src/polyfem/miso: Eigen vectorizes (no EIGEN_DONT_VECTORIZE on the Eigen target) while miso builds with TIGHT_SIMD=${TIGHT_SIMD}, so the two Eigen allocators may differ; set EIGEN_DONT_VECTORIZE=ON or TIGHT_SIMD=SSE2")
 endif()
+# The limb level of the checks: how many times a box whose precision runs out in doubles is
+# rebuilt in block floating point (miso's precision relaunch; 0 to miso's relaunch::limbLevels).
+# At 0 such a box is reported unresolved. Every level lengthens the compile of Validity.cpp
+# considerably, as it instantiates the searches once more.
+set(POLYFEM_MISO_LIMB_LEVELS 0 CACHE STRING "Limb level of the miso checks: precision relaunches of a box whose precision runs out in doubles (0: none, reported unresolved)")
+target_compile_definitions(polyfem_miso PRIVATE POLYFEM_MISO_LIMB_LEVELS=${POLYFEM_MISO_LIMB_LEVELS})
 # polyfem's own public definition (CMakeLists.txt), which this private dependency does not inherit.
 target_compile_definitions(polyfem_miso PRIVATE EIGEN_STACK_ALLOCATION_LIMIT=0)
 

@@ -8,8 +8,9 @@
 //    t-elimination (the map is linear in t).
 // Both run through miso's build entries (Relaunch.hpp): the formulation is a build function
 // from its inputs (the nodal values or Bernstein coefficients, and the displacements) to the
-// leaves, so a box whose precision runs out in doubles is rebuilt in block floating point
-// and decided there. This is the same formulation as miso's examples/cgv.cpp, with polyfem's
+// leaves, so a box whose precision runs out in doubles can be rebuilt in block floating point
+// and decided there (the limb level, below; at the default 0 such a box is reported
+// unresolved). This is the same formulation as miso's examples/cgv.cpp, with polyfem's
 // node order mapped onto miso's Bernstein lattice from the node coordinates (miso's
 // NodeOrder). An element with a collapsed corner declares det J's known zero there
 // (degenerateAt) and runs the same searches.
@@ -40,6 +41,15 @@ namespace polyfem::validity
 		using miso2::Interval;
 
 		constexpr double inf = std::numeric_limits<double>::infinity();
+
+/// The limb level of the checks (POLYFEM_MISO_LIMB_LEVELS, a CMake cache variable): how many
+/// times a box whose precision runs out in doubles is rebuilt in block floating point, the
+/// precision doubled each time (miso's precision relaunch, at most relaunch::limbLevels). At
+/// 0 such a box is reported unresolved. Every level lengthens this unit's compile considerably.
+#ifndef POLYFEM_MISO_LIMB_LEVELS
+#define POLYFEM_MISO_LIMB_LEVELS 0
+#endif
+		constexpr unsigned limb_levels = POLYFEM_MISO_LIMB_LEVELS;
 
 		std::string element_name(const int dim, const int order)
 		{
@@ -111,8 +121,9 @@ namespace polyfem::validity
 		/// search runs through miso's build entries (Relaunch.hpp): the formulation is a build
 		/// function from its inputs (the nodal values or Bernstein coefficients and the
 		/// displacements, one std::array<Interval, N> per coordinate each) to the leaves, generic in
-		/// the inputs' type, so a box whose precision runs out in doubles is rebuilt in block
-		/// floating point and decided there, the sums of the inputs exact.
+		/// the inputs' type, so a box whose precision runs out in doubles can be rebuilt in block
+		/// floating point (limb_levels times at most) and decided there, the sums of the inputs
+		/// exact.
 		template <unsigned Dim, unsigned Deg>
 		struct Element
 		{
@@ -342,7 +353,7 @@ namespace polyfem::validity
 				params.findOne = true;
 				params.maxDepth = max_depth;
 				params.maxIterations = max_iterations;
-				const auto s = miso2::solve(build, inputs, params, h <= threshold);
+				const auto s = miso2::solve<limb_levels>(build, inputs, params, h <= threshold);
 				r.boxes = s.boxes;
 				if (s.found)
 				{
@@ -438,7 +449,7 @@ namespace polyfem::validity
 				// t = 0 already), or a cap. An infeasible query, the step valid throughout, answers
 				// lower = upper = infinity.
 				params.requiredMinimum = 0;
-				const miso2::Result res = miso2::minimize(build, inputs, params, t, h <= threshold);
+				const miso2::Result res = miso2::minimize<limb_levels>(build, inputs, params, t, h <= threshold);
 				ContinuousResult r;
 				r.lower = res.lower;
 				r.upper = res.upper;
