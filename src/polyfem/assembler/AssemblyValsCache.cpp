@@ -10,7 +10,7 @@ namespace polyfem
 	{
 		void AssemblyValsCache::init(const bool is_volume, const std::vector<ElementBases> &bases, const std::vector<ElementBases> &gbases, const bool is_mass)
 		{
-			cache.clear();
+			clear();
 			is_mass_ = is_mass;
 			const int n_bases = bases.size();
 			cache.resize(n_bases);
@@ -47,6 +47,22 @@ namespace polyfem
 			}
 			else
 				cache[e].compute(e, is_volume, basis, gbasis);
+			attach_control_points(e, cache[e]);
+		}
+
+		void AssemblyValsCache::set_control_points(std::vector<utils::ElementControlPoints> control_points)
+		{
+			control_points_ = std::move(control_points);
+			for (int e = 0; e < (int)cache.size(); ++e)
+				attach_control_points(e, cache[e]);
+		}
+
+		void AssemblyValsCache::attach_control_points(const int el_index, ElementAssemblyValues &vals) const
+		{
+			if (control_points_.empty())
+				return;
+			assert(el_index >= 0 && el_index < (int)control_points_.size());
+			vals.control_points = &control_points_[el_index];
 		}
 
 		void AssemblyValsCache::compute(const int el_index, const bool is_volume, const ElementBases &basis, const ElementBases &gbasis, ElementAssemblyValues &vals) const
@@ -64,6 +80,7 @@ namespace polyfem
 			}
 			else
 				vals = cache[el_index];
+			attach_control_points(el_index, vals);
 		}
 	} // namespace assembler
 

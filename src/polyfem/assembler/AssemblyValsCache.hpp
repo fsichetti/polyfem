@@ -1,6 +1,7 @@
 #pragma once
 
 #include <polyfem/assembler/ElementAssemblyValues.hpp>
+#include <polyfem/utils/Jacobian.hpp>
 
 namespace polyfem
 {
@@ -38,7 +39,15 @@ namespace polyfem
 			void clear()
 			{
 				cache.clear();
+				control_points_.clear();
 			}
+
+			/// Control points of every element, for the robust Jacobian in the
+			/// energy: attached to every cache entry (what get_or_compute() and
+			/// cached_values() return, also after update()) and to the values
+			/// compute() hands out. They belong to the bases the cache was
+			/// initialized with, so init() and clear() drop them.
+			void set_control_points(std::vector<utils::ElementControlPoints> control_points);
 
 			inline bool is_initialized() const { return !cache.empty(); }
 
@@ -51,8 +60,12 @@ namespace polyfem
 			inline bool is_mass() const { return is_mass_; }
 
 		private:
+			/// Points vals at the element's control points, when the cache has them.
+			void attach_control_points(const int el_index, ElementAssemblyValues &vals) const;
+
 			std::vector<ElementAssemblyValues> cache; ///< vector of basis values and geometric mapping with one entry per element
 			bool is_mass_;
+			std::vector<utils::ElementControlPoints> control_points_;
 		};
 	} // namespace assembler
 } // namespace polyfem

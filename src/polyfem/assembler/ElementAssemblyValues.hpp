@@ -5,6 +5,11 @@
 
 #include <vector>
 
+namespace polyfem::utils
+{
+	struct ElementControlPoints;
+}
+
 namespace polyfem
 {
 	namespace assembler
@@ -51,7 +56,19 @@ namespace polyfem
 			/// check if the element is flipped
 			bool is_geom_mapping_positive(const bool is_volume, const basis::ElementBases &gbasis) const;
 
-			Eigen::VectorXd eval_deformed_jacobian_determinant(const Eigen::VectorXd &disp) const;
+			/// det J of the deformed map at the quadrature points, from the
+			/// control points the conservative checks certify (Lagrange values,
+			/// or a degenerate mesh's Bernstein enclosure), enclosed by miso and
+			/// clipped: the midpoint of the positive part of the enclosure, NaN
+			/// where it is certainly non-positive (utils::robust_evaluate_jacobian).
+			/// @param disp The full displacement; a one-column MatrixXd (as in
+			/// NonLinearAssemblerData) binds without a copy.
+			Eigen::VectorXd eval_deformed_jacobian_determinant(const Eigen::Ref<const Eigen::VectorXd> &disp) const;
+
+			/// This element's control points, precomputed for the energy's
+			/// robust Jacobian (set by AssemblyValsCache::compute, reset by
+			/// compute()). Computed on the fly when null.
+			const utils::ElementControlPoints *control_points = nullptr;
 
 		private:
 			bool has_single_unit_mapping_ = false;
