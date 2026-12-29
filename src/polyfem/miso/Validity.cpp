@@ -9,7 +9,7 @@
 // Both run through miso's build entries (Relaunch.hpp): the formulation is a build function
 // from its inputs (the nodal values or Bernstein coefficients, and the displacements) to the
 // leaves, so a box whose precision runs out in doubles can be rebuilt in block floating point
-// and decided there (the relaunch levels, below; at the default 0 such a box is reported
+// and decided there (max_relaunches times, below; at the default 0 such a box is reported
 // unresolved). This is the same formulation as miso's examples/cgv.cpp, with polyfem's
 // node order mapped onto miso's Bernstein lattice from the node coordinates (miso's
 // NodeOrder). An element with a collapsed corner declares det J's known zero there
@@ -56,15 +56,15 @@ namespace polyfem::validity
 		using miso2::Interval;
 
 
-/// The relaunch levels of the checks (POLYFEM_MISO_RELAUNCH_LEVELS, a CMake cache variable):
-/// how many times a box whose precision runs out in doubles is rebuilt in block floating
-/// point, the precision doubled each time (miso's precision relaunch, at most
-/// relaunch::limbLevels). At 0 such a box is reported unresolved. Every level lengthens this
-/// unit's compile considerably.
-#ifndef POLYFEM_MISO_RELAUNCH_LEVELS
-#define POLYFEM_MISO_RELAUNCH_LEVELS 0
+/// The maximum number of relaunches of the checks (POLYFEM_MISO_MAX_RELAUNCHES, a CMake cache
+/// variable): how many times a box whose precision runs out in doubles is rebuilt in block
+/// floating point, the precision doubled each time (miso's precision relaunch, at most
+/// relaunch::limbLevels). At 0 such a box is reported unresolved. Every relaunch lengthens
+/// this unit's compile considerably.
+#ifndef POLYFEM_MISO_MAX_RELAUNCHES
+#define POLYFEM_MISO_MAX_RELAUNCHES 0
 #endif
-		constexpr unsigned relaunch_levels = POLYFEM_MISO_RELAUNCH_LEVELS;
+		constexpr unsigned max_relaunches = POLYFEM_MISO_MAX_RELAUNCHES;
 
 		std::string element_name(const int dim, const int order)
 		{
@@ -122,7 +122,7 @@ namespace polyfem::validity
 		/// function from its inputs (the nodal values or Bernstein coefficients and the
 		/// displacements, one std::array<Interval, N> per coordinate each) to the leaves, generic in
 		/// the inputs' type, so a box whose precision runs out in doubles can be rebuilt in block
-		/// floating point (relaunch_levels times at most) and decided there, the sums of the inputs
+		/// floating point (max_relaunches times at most) and decided there, the sums of the inputs
 		/// exact.
 		template <unsigned Dim, unsigned Deg>
 		struct Element
@@ -184,7 +184,7 @@ namespace polyfem::validity
 
 			/// A build's arguments, which miso passes flat (K sets of Dim coordinate arrays, one
 			/// std::array per coordinate, of intervals or of miso's BlockInput, the values a
-			/// relaunch level rebuilds in block floating point; all of one type), regrouped as K
+			/// relaunch rebuilds in block floating point; all of one type), regrouped as K
 			/// arrays of Dim.
 			template <unsigned K, typename... A>
 			static auto coordinate_sets(const A &...a)
@@ -345,7 +345,7 @@ namespace polyfem::validity
 				params.findOne = true;
 				params.maxDepth = max_depth;
 				params.maxIterations = max_iterations;
-				const auto s = miso2::solve<relaunch_levels>(build, inputs, params, h <= threshold);
+				const auto s = miso2::solve<max_relaunches>(build, inputs, params, h <= threshold);
 				r.boxes = s.boxes;
 				if (s.found)
 				{
@@ -452,7 +452,7 @@ namespace polyfem::validity
 				// t = 0 already), or a cap. An infeasible query, the step valid throughout, answers
 				// lower = upper = infinity.
 				params.requiredMinimum = 0;
-				const miso2::Result res = miso2::minimize<relaunch_levels>(build, inputs, params, t, h <= threshold);
+				const miso2::Result res = miso2::minimize<max_relaunches>(build, inputs, params, t, h <= threshold);
 				ContinuousResult r;
 				r.lower = res.lower;
 				r.upper = res.upper;
