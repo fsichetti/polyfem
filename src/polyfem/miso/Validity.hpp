@@ -38,8 +38,9 @@ namespace polyfem::validity
 		/// The cap that stopped it was the iteration cap (max_iterations).
 		bool iteration_cap = false;
 		/// Reference coordinates of a vertex where det J <= threshold is certified, or,
-		/// when the search gave up, of a vertex of the deepest box a shallow search leaves
-		/// undecided; empty when valid, or when nothing is known (order 1: a constant det J).
+		/// when the search gave up, the newest vertex (never the known zero) of the deepest
+		/// box a shallow search leaves undecided; empty when valid, or when nothing is known
+		/// (order 1: a constant det J).
 		Eigen::RowVectorXd witness;
 		/// Boxes the search looked at.
 		unsigned boxes = 0;

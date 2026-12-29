@@ -22,9 +22,9 @@
 #include <miso2/Relaunch.hpp>
 #include <miso2/miso2.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <memory>
 #include <span>
 #include <utility>
@@ -38,9 +38,23 @@ namespace polyfem::validity
 {
 	namespace
 	{
+		/// Binary digits after the point of the dyadic x (0 for an integer), or more than 52 if x
+		/// is not dyadic: the depth of the bisections that placed a vertex of miso's boxes. The
+		/// same as utils' fractional_bits (Jacobian.cpp), which this file cannot include: the
+		/// bridge compiles against Eigen and miso alone.
+		int fractional_bits(double x)
+		{
+			int bits = 0;
+			while (x != std::floor(x) && bits <= 52)
+			{
+				x *= 2;
+				++bits;
+			}
+			return bits;
+		}
+
 		using miso2::Interval;
 
-		constexpr double inf = std::numeric_limits<double>::infinity();
 
 /// The relaunch levels of the checks (POLYFEM_MISO_RELAUNCH_LEVELS, a CMake cache variable):
 /// how many times a box whose precision runs out in doubles is rebuilt in block floating
@@ -225,18 +239,6 @@ namespace polyfem::validity
 				return miso2::jacobianDeterminant(miso2::lerp(sum(rest, map<B>(ordering, v[1])), sum(rest, map<B>(ordering, v[2]))));
 			}
 
-			/// The polynomial of a build's det J: the det J itself when the build returns a plain
-			/// polynomial, or its member p when it returns miso's Degenerate (a polynomial p with its
-			/// known zero at, from degenerateAt).
-			template <typename D>
-			static const auto &polynomial_of(const D &det)
-			{
-				if constexpr (requires { det.p; det.at; })
-					return det.p;
-				else
-					return det;
-			}
-
 			/// The static map from the nodal values rest + disp, for the energy's evaluation.
 			static std::array<Map, Dim> coordinates(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp)
 			{
@@ -337,7 +339,7 @@ namespace polyfem::validity
 			static StaticResult static_search(const Det &det, const Inputs &inputs, const double threshold, const unsigned max_depth, const unsigned max_iterations, const int excluded)
 			{
 				const auto build = [&det](const auto &...a) { return miso2::leaves(det(a...)); };
-				[[maybe_unused]] const auto [m, h] = std::apply(build, inputs);
+				const auto h = std::get<1>(std::apply(build, inputs)); // the handle of det J, for the comparison
 				StaticResult r;
 				miso2::Parameters params;
 				params.findOne = true;
@@ -353,9 +355,11 @@ namespace polyfem::validity
 				}
 				if (!s.unresolved)
 					return r; // every box rejected: det J > threshold throughout
-				// Given up: ambiguous counts as invalid; point at the deepest box left
-				// undecided, at the vertex where det J reaches lowest, never the known zero
-				// (the search never samples it, and det J is 0 there by construction).
+				// Given up: ambiguous counts as invalid; point at the newest vertex of the deepest
+				// box left undecided: the vertex with the most fractional bits, the last midpoint the
+				// bisections placed (never a corner of the element once the box was bisected), at the
+				// depth the quadrature then refines to around it; never the known zero (det J is 0
+				// there by construction).
 				r.invalid = r.gave_up = true;
 				r.iteration_cap = s.iterationCapReached;
 				if (s.regions.empty())
@@ -364,10 +368,7 @@ namespace polyfem::validity
 				for (const auto &region : s.regions)
 					if (region.depth > deepest->depth)
 						deepest = &region;
-				const auto d = std::apply(det, inputs); // det J in doubles, for the vertex values
-				const auto &p = polynomial_of(d);
-				double best = inf;
-				std::array<std::array<double, 4>, 1> lam{};
+				int best = -1;
 				for (unsigned c = 0; c <= Dim; ++c)
 				{
 					std::array<double, Dim> x;
@@ -375,19 +376,19 @@ namespace polyfem::validity
 						x[k] = deepest->simplex[0].v[c][k];
 					x = in_domain(s, deepest->frame, x);
 					double total = 0;
+					int bits = 0;
 					for (unsigned k = 0; k < Dim; ++k)
-						total += lam[0][k] = x[k];
-					lam[0][Dim] = 1 - total;
-					if (excluded >= 0 && lam[0][excluded] == 1)
-						continue;
-					const double value = lower(p(lam));
-					if (value < best || r.witness.size() == 0)
 					{
-						best = value;
-						r.witness.resize(Dim);
-						for (unsigned k = 0; k < Dim; ++k)
-							r.witness(k) = lam[0][k];
+						total += x[k];
+						bits = std::max(bits, fractional_bits(x[k]));
 					}
+					const bool known_zero = excluded >= 0 && (excluded == int(Dim) ? total == 0 : x[excluded] == 1);
+					if (known_zero || bits <= best)
+						continue;
+					best = bits;
+					r.witness.resize(Dim);
+					for (unsigned k = 0; k < Dim; ++k)
+						r.witness(k) = x[k];
 				}
 				return r;
 			}
@@ -439,7 +440,9 @@ namespace polyfem::validity
 					using I = typename std::common_type_t<std::remove_cvref_t<decltype(a)>...>::value_type; // the inputs' scalar: intervals, or miso's BlockInput
 					return miso2::leaves(det(a...), miso2::variable<SpaceTime, 1, 0, I>());
 				};
-				[[maybe_unused]] const auto [m, h, t] = std::apply(build, inputs);
+				const auto handles = std::apply(build, inputs); // the leaves, then the handles of det J and of t
+				const auto &h = std::get<1>(handles);
+				const auto &t = std::get<2>(handles);
 				miso2::Parameters params;
 				params.gap = gap;
 				params.maxDepth = max_depth;
