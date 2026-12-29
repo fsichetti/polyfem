@@ -1,9 +1,9 @@
 #pragma once
 
-// The conservative Jacobian checks posed on miso, for one simplex element at a time:
+// The conservative Jacobian checks formulated on miso, for one simplex element at a time:
 // triangles and tetrahedra of order 1 to 4 (the Lagrange node order of
 // autogen::p_nodes_2d/3d). This header shows only Eigen and standard types; Validity.cpp is
-// the one translation unit that includes miso (C++23, the SIMD flags of its interval library
+// the one translation unit that includes miso (C++20, the SIMD flags of its interval library
 // tight, directed rounding), see the CMakeLists.txt next to it. polyfem::utils::Jacobian wraps these per mesh.
 //
 // Every check runs under miso's own rounding regions, so the caller's rounding mode is

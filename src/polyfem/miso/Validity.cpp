@@ -327,7 +327,7 @@ namespace polyfem::validity
 					return 0;
 				if (vertex < 0 || static_cast<unsigned>(vertex) >= n_nodes<Dim, Deg>)
 					throw std::invalid_argument("validity: no node " + std::to_string(vertex) + " in a " + element_name(Dim, Deg) + " to carry the known zero");
-				const unsigned corner = node_order<Dim, Deg>(nodes).vertex(static_cast<unsigned>(vertex));
+				const unsigned corner = node_order<Dim, Deg>(nodes).whichVertex(static_cast<unsigned>(vertex));
 				if (corner == ~0u)
 					throw std::invalid_argument("validity: node " + std::to_string(vertex) + " of a " + element_name(Dim, Deg) + " is not a vertex, so it cannot carry a known zero");
 				return corner;

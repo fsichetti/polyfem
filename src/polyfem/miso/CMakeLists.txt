@@ -1,5 +1,5 @@
 # The conservative Jacobian checks on miso (Validity.hpp/.cpp), as a library of their own:
-# miso is C++23 (gnu++23) and needs -frounding-math and the SIMD flags of its interval
+# miso is C++20 (gnu++20) and needs -frounding-math and the SIMD flags of its interval
 # library tight, which polyfem (C++17) does not take, so Validity.cpp is the one translation
 # unit that includes miso, and its header shows polyfem only Eigen and standard types.
 # polyfem::utils::Jacobian calls it.
@@ -12,7 +12,7 @@ add_library(polyfem_miso STATIC
 )
 add_library(polyfem::miso ALIAS polyfem_miso)
 target_include_directories(polyfem_miso PUBLIC "${POLYFEM_INCLUDE_DIR}")
-target_compile_features(polyfem_miso PRIVATE cxx_std_23)
+target_compile_features(polyfem_miso PRIVATE cxx_std_20)
 set_target_properties(polyfem_miso PROPERTIES CXX_EXTENSIONS ON)
 target_link_libraries(polyfem_miso PRIVATE miso2::miso2)
 target_link_libraries(polyfem_miso PUBLIC Eigen3::Eigen)
