@@ -626,7 +626,7 @@ TEST_CASE("jacobian-energy-sees-checked-control-points", "[jacobian]")
 		for (int order = 1; order <= max_order; ++order)
 		{
 			CAPTURE(dim, order);
-			auto state = get_state(dim, "NeoHookean", order, "Conservative");
+			auto state = get_state(dim, "NeoHookean", order, "ConservativeStatic");
 			const auto debug = test::VarFormTestAccess::debug_data(*state->variational_formulation);
 			std::vector<basis::ElementBases> bases = *debug.bases;
 			const std::vector<basis::ElementBases> &gbases = *debug.geometry_bases;
@@ -635,7 +635,7 @@ TEST_CASE("jacobian-energy-sees-checked-control-points", "[jacobian]")
 			const solver::ElasticForm form(
 				debug.n_bases, bases, gbases, *debug.assembler, cache,
 				/*t=*/0, /*dt=*/0.001, /*is_volume=*/dim == 3, /*jacobian_threshold=*/0,
-				solver::ElementInversionCheck::Conservative);
+				solver::ElementInversionCheck::ConservativeStatic);
 
 			std::mt19937 gen(42);
 			std::uniform_real_distribution<double> dist(-1, 1);

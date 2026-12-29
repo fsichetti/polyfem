@@ -25,6 +25,7 @@
 #include <polyfem/solver/forms/PeriodicContactForm.hpp>
 #include <polyfem/solver/forms/lagrangian/MacroStrainLagrangianForm.hpp>
 #include <polyfem/solver/forms/FrictionForm.hpp>
+#include <polyfem/solver/forms/InversionCheckForm.hpp>
 #include <polyfem/solver/forms/NormalAdhesionForm.hpp>
 #include <polyfem/solver/forms/GCPContactForm.hpp>
 #include <polyfem/solver/forms/TangentialAdhesionForm.hpp>
@@ -979,6 +980,39 @@ namespace polyfem::varform
 			// Boundary-ID periodic constraints
 			mesh_.get(), &boundary_.total_local_boundary,
 			args["boundary_conditions"]["periodic"], /*fe_space_id=*/-1);
+
+		if (is_conservative(check_inversion))
+		{
+			// The energy evaluates det J from the same control points the checks see
+			// (ElementAssemblyValues::eval_deformed_jacobian_determinant); compute
+			// them once rather than on every assembly.
+			const auto &geom_bases = space_.geometry_basis_list();
+			std::vector<utils::ElementControlPoints> control_points =
+				utils::element_control_points(mesh_->dimension(), *space_.bases, geom_bases);
+
+			const std::string degenerate_file = args["solver"]["advanced"].value("degenerate_edges", std::string());
+			if (!degenerate_file.empty())
+			{
+				if (args["space"].value("basis_type", std::string("Lagrange")) != "Bernstein")
+					log_and_throw_error("Degenerate edge metadata requires space.basis_type = Bernstein");
+				const std::string path = utils::resolve_path(degenerate_file, args.value("root_path", std::string()), false);
+				if (auto corners = utils::read_degenerate_edges(path, space_.space_in_node_to_node, *space_.bases); !corners.empty())
+				{
+					solve_data_.degenerate_mesh = std::make_shared<const utils::DegenerateMesh>(
+						utils::make_degenerate_mesh(mesh_->dimension(), *space_.bases, geom_bases, std::move(corners)));
+					const auto &m = *solve_data_.degenerate_mesh;
+					solve_data_.inversion_check_form->set_degenerate(solve_data_.degenerate_mesh);
+					for (int e = 0; e < (int)control_points.size(); ++e)
+						control_points[e] = utils::degenerate_control_points(m, e);
+
+					int marked = 0;
+					for (const auto &c : m.corners)
+						marked += c.vertex >= 0;
+					logger().info("Degenerate corners: {} of {} elements", marked, space_.bases->size());
+				}
+			}
+			ass_vals_cache_.set_control_points(std::move(control_points));
+		}
 
 		for (const auto &form : forms)
 			form->set_output_dir(output_path);

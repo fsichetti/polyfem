@@ -231,7 +231,7 @@ namespace polyfem::varform
 		const bool is_time_dependent = args.contains("time") && !args["time"].is_null();
 
 		primary_assembler_ = assembler::AssemblerUtils::make_assembler(elastic_formulation_);
-		if (args["solver"]["advanced"]["check_inversion"] == "Conservative")
+		if (args["solver"]["advanced"]["check_inversion"] != "Discrete")
 		{
 			if (auto elastic_assembler = std::dynamic_pointer_cast<assembler::ElasticityAssembler>(primary_assembler_))
 				elastic_assembler->set_use_robust_jacobian();
@@ -746,8 +746,7 @@ namespace polyfem::varform
 
 		temperature_form_ = std::make_shared<solver::ElasticForm>(
 			temperature_space_.n_bases, *temperature_space_.bases, temperature_space_.geometry_basis_list(),
-			*temperature_assembler_, temperature_ass_vals_cache_, t, form_dt, mesh_->is_volume(),
-			/*jacobian_threshold=*/0.0, solver::ElementInversionCheck::Discrete);
+			*temperature_assembler_, temperature_ass_vals_cache_, t, form_dt, mesh_->is_volume());
 		stacked_form_->add(temperature_block, temperature_form_);
 
 		assert(thermoelastic_assembler_);
