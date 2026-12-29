@@ -155,7 +155,7 @@ namespace polyfem::validity
 	/// that order, local_nodes): Lagrange values unless `bernstein`, converted exactly up to
 	/// rounding and degree-elevated to 3. Rows of the result follow polyfem's cubic node
 	/// order (local_nodes3).
-	std::pair<Eigen::MatrixXd, Eigen::MatrixXd> cubic_bernstein_enclosure(
+	std::pair<Eigen::MatrixXd, Eigen::MatrixXd> degenerate_bernstein_enclosure(
 		int dim, int order, bool bernstein,
 		const Eigen::MatrixXd &local_nodes,
 		const Eigen::MatrixXd &local_nodes3,

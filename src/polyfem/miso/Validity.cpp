@@ -6,14 +6,19 @@
 //  - static: solve(det J <= threshold) with findOne over the reference simplex;
 //  - continuous: minimize t subject to det J <= threshold on simplex x [0, 1], the
 //    t-elimination (the map is linear in t).
-// This is the same formulation as miso's examples/cgv.cpp, with polyfem's node order mapped
-// onto miso's Bernstein lattice from the node coordinates (miso's NodeOrder). An element with a collapsed
-// corner declares det J's known zero there (degenerateAt) and runs the same searches.
+// Both run through miso's build entries (Relaunch.hpp): the formulation is a build function
+// from its inputs (the nodal values or Bernstein coefficients, and the displacements) to the
+// leaves, so a box whose precision runs out in doubles is rebuilt in block floating point
+// and decided there. This is the same formulation as miso's examples/cgv.cpp, with polyfem's
+// node order mapped onto miso's Bernstein lattice from the node coordinates (miso's
+// NodeOrder). An element with a collapsed corner declares det J's known zero there
+// (degenerateAt) and runs the same searches.
 #include <polyfem/miso/Validity.hpp>
 
 #include <miso2/Degenerate.hpp>
 #include <miso2/NodeOrder.hpp>
 #include <miso2/PolynomialMap.hpp>
+#include <miso2/Relaunch.hpp>
 #include <miso2/miso2.hpp>
 
 #include <array>
@@ -25,6 +30,8 @@
 #include <vector>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <type_traits>
 
 namespace polyfem::validity
 {
@@ -100,19 +107,26 @@ namespace polyfem::validity
 			return p;
 		}
 
-		/// A simplex element of dimension Dim and order Deg, and the problems formulated on it.
+		/// A simplex element of dimension Dim and order Deg, and the problems formulated on it. Every
+		/// search runs through miso's build entries (Relaunch.hpp): the formulation is a build
+		/// function from its inputs (the nodal values or Bernstein coefficients and the
+		/// displacements, one std::array<Interval, N> per coordinate each) to the leaves, generic in
+		/// the inputs' type, so a box whose precision runs out in doubles is rebuilt in block
+		/// floating point and decided there, the sums of the inputs exact.
 		template <unsigned Dim, unsigned Deg>
 		struct Element
 		{
 			static constexpr unsigned N = n_nodes<Dim, Deg>;
 			/// The reference simplex.
 			using Space = miso2::Domain<Dim>;
-			/// One coordinate of the map, and of the map moving in straight lines over a step
-			/// (miso's lerp: time is a last factor of degree 1).
+			/// polyfem's order of the nodes on miso's lattice (node_order).
+			using Order = miso2::NodeOrder<Space, Deg>;
+			/// One coordinate of the map, and of the dynamic map over a step, the nodes following
+			/// linear trajectories (miso's lerp: time is a last factor of degree 1).
 			using Map = miso2::Polynomial<Space, Deg>;
-			using MovingMap = decltype(miso2::lerp(std::declval<Map>(), std::declval<Map>()));
-			/// The reference simplex times [0, 1], the moving map's domain.
-			using SpaceTime = typename MovingMap::domain;
+			using DynamicMap = decltype(miso2::lerp(std::declval<Map>(), std::declval<Map>()));
+			/// The reference simplex times [0, 1], the dynamic map's domain.
+			using SpaceTime = typename DynamicMap::domain;
 			/// The values of the map's coordinates at the nodes (nodal values, or Bernstein
 			/// coefficients): per coordinate, in polyfem's node order.
 			using Values = std::array<miso2::IntervalVector<N>, Dim>;
@@ -137,50 +151,104 @@ namespace polyfem::validity
 				return v;
 			}
 
-			/// The sums [a_lo, a_hi] + [b_lo, b_hi] at the nodes, in interval arithmetic.
-			static Values values(const Eigen::MatrixXd &a_lo, const Eigen::MatrixXd &a_hi, const Eigen::MatrixXd &b_lo, const Eigen::MatrixXd &b_hi)
+			/// The displaced values [a_lo, a_hi] + [d_lo, d_hi] at the nodes, in interval arithmetic.
+			static Values displaced_values(const Eigen::MatrixXd &a_lo, const Eigen::MatrixXd &a_hi, const Eigen::MatrixXd &d_lo, const Eigen::MatrixXd &d_hi)
 			{
 				Values v;
 				miso2::roundUpward([&] {
 					for (unsigned c = 0; c < Dim; ++c)
 						for (unsigned i = 0; i < N; ++i)
-							v[c][i] = Interval(a_lo(i, c), a_hi(i, c)) + Interval(b_lo(i, c), b_hi(i, c));
+							v[c][i] = Interval(a_lo(i, c), a_hi(i, c)) + Interval(d_lo(i, c), d_hi(i, c));
 				});
 				return v;
 			}
 
-			/// The map with these values at polyfem's nodes: the Lagrange interpolant of nodal
-			/// values, or the polynomial with these Bernstein coefficients (miso's polynomialMap,
-			/// which permutes the values onto its lattice with the node order).
-			template <miso2::Basis B = miso2::Basis::Lagrange>
-			static std::array<Map, Dim> map(const Eigen::MatrixXd &nodes, const Values &v)
+			/// The inputs of a build: the coordinate arrays of these sets of values, in order (a
+			/// tuple of std::array<Interval, N>, as miso's build entries take them).
+			template <typename... V>
+			static auto inputs(const V &...v)
 			{
-				return miso2::polynomialMap<Map, B>(v, node_order<Dim, Deg>(nodes));
+				return std::tuple_cat(std::apply([](const auto &...coordinate) { return std::tuple{coordinate...}; }, v)...);
 			}
 
-			/// The map moving in straight lines from the values a + [d0_lo, d0_hi] at t = 0 to
-			/// a + [d1_lo, d1_hi] at t = 1, a the enclosures [a_lo, a_hi] (miso's lerp).
-			template <miso2::Basis B = miso2::Basis::Lagrange>
-			static std::array<MovingMap, Dim> moving_map(
-				const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &a_lo, const Eigen::MatrixXd &a_hi,
-				const Eigen::MatrixXd &d0_lo, const Eigen::MatrixXd &d0_hi,
-				const Eigen::MatrixXd &d1_lo, const Eigen::MatrixXd &d1_hi)
+			/// A build's arguments, K sets of Dim coordinate arrays (intervals, or miso's block
+			/// inputs, all of one type), as K arrays of Dim.
+			template <unsigned K, typename... A>
+			static auto split(const A &...a)
 			{
-				return miso2::lerp(map<B>(nodes, values(a_lo, a_hi, d0_lo, d0_hi)), map<B>(nodes, values(a_lo, a_hi, d1_lo, d1_hi)));
+				static_assert(sizeof...(A) == K * Dim, "a build takes Dim coordinate arrays per set of values");
+				using Array = std::common_type_t<A...>;
+				const std::array<Array, K * Dim> all{a...};
+				std::array<std::array<Array, Dim>, K> sets;
+				for (unsigned k = 0; k < K; ++k)
+					for (unsigned c = 0; c < Dim; ++c)
+						sets[k][c] = all[k * Dim + c];
+				return sets;
 			}
 
-			/// The static map from the nodal values rest + disp.
+			/// The map with these values at polyfem's nodes, one array per coordinate (intervals, or
+			/// block inputs, whose type picks the storage): the Lagrange interpolant of nodal values,
+			/// or the polynomial with these Bernstein coefficients (miso's polynomialMap, which
+			/// permutes the values onto its lattice with the node order).
+			template <miso2::Basis B = miso2::Basis::Lagrange, typename V>
+			static auto map(const Order &ordering, const std::array<V, Dim> &v)
+			{
+				return miso2::polynomialMap<Map, B>(v, ordering);
+			}
+
+			/// The sum of two maps, per coordinate.
+			template <typename P, typename Q>
+			static auto sum(const std::array<P, Dim> &a, const std::array<Q, Dim> &b)
+			{
+				std::array<decltype(a[0] + b[0]), Dim> r;
+				for (unsigned c = 0; c < Dim; ++c)
+					r[c] = a[c] + b[c];
+				return r;
+			}
+
+			/// det J of the map with values a + d at the nodes, a and d the two sets of a build's
+			/// arguments (values and displacements), in their storage.
+			template <miso2::Basis B = miso2::Basis::Lagrange, typename... A>
+			static auto static_det(const Order &ordering, const A &...a)
+			{
+				const auto v = split<2>(a...);
+				return miso2::jacobianDeterminant(sum(map<B>(ordering, v[0]), map<B>(ordering, v[1])));
+			}
+
+			/// det J of the map following linear trajectories from a + d0 at t = 0 to a + d1 at
+			/// t = 1 (miso's lerp), a, d0 and d1 the three sets of a build's arguments.
+			template <miso2::Basis B = miso2::Basis::Lagrange, typename... A>
+			static auto dynamic_det(const Order &ordering, const A &...a)
+			{
+				const auto v = split<3>(a...);
+				const auto rest = map<B>(ordering, v[0]);
+				return miso2::jacobianDeterminant(miso2::lerp(sum(rest, map<B>(ordering, v[1])), sum(rest, map<B>(ordering, v[2]))));
+			}
+
+			/// The polynomial a build's det J is: itself, or the one its known zero is declared on
+			/// (miso's Degenerate).
+			template <typename D>
+			static const auto &polynomial_of(const D &det)
+			{
+				if constexpr (requires { det.p; det.at; })
+					return det.p;
+				else
+					return det;
+			}
+
+			/// The static map from the nodal values rest + disp, for the energy's evaluation.
 			static std::array<Map, Dim> coordinates(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp)
 			{
-				return map(nodes, values(rest, rest, disp, disp));
+				return map(node_order<Dim, Deg>(nodes), displaced_values(rest, rest, disp, disp));
 			}
 
 			/// The static map from Bernstein coefficients in [lo, hi] plus disp (the control
-			/// points of a DegenerateMesh), after a size check of the enclosures.
+			/// points of a DegenerateMesh), for the energy's evaluation, after a size check of the
+			/// enclosures.
 			static std::array<Map, Dim> bernstein_coordinates(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp)
 			{
 				check_sizes("control points", lo, hi, disp);
-				return map<miso2::Basis::Bernstein>(nodes, values(lo, hi, disp, disp));
+				return map<miso2::Basis::Bernstein>(node_order<Dim, Deg>(nodes), displaced_values(lo, hi, disp, disp));
 			}
 
 			/// The basis table of the det J shape at the points uv (one per row, Cartesian), built
@@ -232,23 +300,49 @@ namespace polyfem::validity
 				return evaluate_at(miso2::jacobianDeterminant(coordinates(nodes, rest, disp)), uv);
 			}
 
-			/// Is there a point with det J <= threshold? solve with findOne on the leaves m of det
-			/// (h its handle; leaves(det), or leaves(degenerateAt(det, ...)) for a known zero at
-			/// corner `excluded` of the simplex, -1 for none): the first vertex found with
-			/// det J <= threshold is the witness; rejecting every box certifies the element; the
-			/// depth cap, the memory cap (Parameters::maxMemory, 1 GiB of regions and stack, so a
-			/// det J flat at the threshold over a region cannot grow without bound) and the
-			/// iteration cap (Parameters::maxIterations, the boxes popped) make it give up, which
-			/// counts as invalid.
-			template <typename Det, typename Leaves, typename Handle>
-			static StaticResult static_search(const Det &det, const Leaves &m, const Handle &h, const double threshold, const unsigned max_depth, const unsigned max_iterations, const int excluded)
+			/// A point x in the coordinates of frame `frame` of solve's answer s (Region::frame, 0
+			/// the domain's), in the domain's: a frame of the precision relaunch maps its reference
+			/// simplex onto a box of its parent, vertex to vertex (miso's FrameRecord), so x's
+			/// barycentric coordinates weight that box's vertices.
+			template <typename Regions>
+			static std::array<double, Dim> in_domain(const Regions &s, unsigned frame, std::array<double, Dim> x)
 			{
+				while (frame != 0)
+				{
+					const auto &f = s.frames[frame - 1];
+					std::array<double, Dim> y{};
+					double last = 1;
+					for (unsigned c = 0; c < Dim; ++c)
+						last -= x[c];
+					for (unsigned c = 0; c <= Dim; ++c)
+						for (unsigned k = 0; k < Dim; ++k)
+							y[k] += (c < Dim ? x[c] : last) * double(f.simplex[0].v[c][k]);
+					x = y;
+					frame = f.parent;
+				}
+				return x;
+			}
+
+			/// Is there a point with det J <= threshold? solve with findOne through miso's build
+			/// entry on det (a build's arguments -> det J, or degenerateAt(det J, ...) for a known
+			/// zero at corner `excluded` of the simplex, -1 for none) and its inputs: the first
+			/// vertex found with det J <= threshold is the witness; rejecting every box certifies
+			/// the element; the depth cap (per frame of the precision relaunch), the memory cap
+			/// (Parameters::maxMemory, 1 GiB of regions and stack, so a det J flat at the threshold
+			/// over a region cannot grow without bound) and the iteration cap
+			/// (Parameters::maxIterations, the boxes popped) make it give up, which counts as
+			/// invalid.
+			template <typename Det, typename Inputs>
+			static StaticResult static_search(const Det &det, const Inputs &inputs, const double threshold, const unsigned max_depth, const unsigned max_iterations, const int excluded)
+			{
+				const auto build = [&det](const auto &...a) { return miso2::leaves(det(a...)); };
+				[[maybe_unused]] const auto [m, h] = std::apply(build, inputs);
 				StaticResult r;
 				miso2::Parameters params;
 				params.findOne = true;
 				params.maxDepth = max_depth;
 				params.maxIterations = max_iterations;
-				const auto s = miso2::solve(m, params, h <= threshold);
+				const auto s = miso2::solve(build, inputs, params, h <= threshold);
 				r.boxes = s.boxes;
 				if (s.found)
 				{
@@ -269,17 +363,23 @@ namespace polyfem::validity
 				for (const auto &region : s.regions)
 					if (region.depth > deepest->depth)
 						deepest = &region;
+				const auto d = std::apply(det, inputs); // det J in doubles, for the vertex values
+				const auto &p = polynomial_of(d);
 				double best = inf;
 				std::array<std::array<double, 4>, 1> lam{};
 				for (unsigned c = 0; c <= Dim; ++c)
 				{
-					double sum = 0;
+					std::array<double, Dim> x;
 					for (unsigned k = 0; k < Dim; ++k)
-						sum += lam[0][k] = deepest->simplex[0].v[c][k];
-					lam[0][Dim] = 1 - sum;
+						x[k] = deepest->simplex[0].v[c][k];
+					x = in_domain(s, deepest->frame, x);
+					double total = 0;
+					for (unsigned k = 0; k < Dim; ++k)
+						total += lam[0][k] = x[k];
+					lam[0][Dim] = 1 - total;
 					if (excluded >= 0 && lam[0][excluded] == 1)
 						continue;
-					const double value = lower(det(lam));
+					const double value = lower(p(lam));
 					if (value < best || r.witness.size() == 0)
 					{
 						best = value;
@@ -293,20 +393,9 @@ namespace polyfem::validity
 
 			static StaticResult static_check(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &rest, const Eigen::MatrixXd &disp, const double threshold, const unsigned max_depth, const unsigned max_iterations)
 			{
-				const auto det = miso2::jacobianDeterminant(coordinates(nodes, rest, disp));
-				if constexpr (Deg == 1)
-				{
-					// det J is constant: valid iff its enclosure lies above the threshold
-					StaticResult r;
-					const auto b = det.bernstein();
-					r.invalid = !(lower(b[0]) > threshold);
-					return r;
-				}
-				else
-				{
-					auto [m, h] = miso2::leaves(det);
-					return static_search(det, m, h, threshold, max_depth, max_iterations, -1);
-				}
+				const auto &ordering = node_order<Dim, Deg>(nodes);
+				const auto det = [&ordering](const auto &...a) { return static_det(ordering, a...); };
+				return static_search(det, inputs(values(rest, rest), values(disp, disp)), threshold, max_depth, max_iterations, -1);
 			}
 
 			/// The corner of the known zero of det J declared by a DegenerateMesh element
@@ -320,18 +409,26 @@ namespace polyfem::validity
 			static StaticResult static_check_bernstein(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp, const int vertex, const unsigned order, const unsigned max_depth, const unsigned max_iterations)
 			{
 				const unsigned corner = known_zero_corner(nodes, vertex, order);
-				const auto det = miso2::jacobianDeterminant(bernstein_coordinates(nodes, lo, hi, disp));
-				auto [m, h] = miso2::leaves(miso2::degenerateAt(det, 0, corner, order));
-				return static_search(det, m, h, 0., max_depth, max_iterations, order > 0 ? int(corner) : -1);
+				check_sizes("control points", lo, hi, disp);
+				const auto &ordering = node_order<Dim, Deg>(nodes);
+				const auto det = [&ordering, corner, order](const auto &...a) {
+					return miso2::degenerateAt(static_det<miso2::Basis::Bernstein>(ordering, a...), 0, corner, order);
+				};
+				return static_search(det, inputs(values(lo, hi), values(disp, disp)), 0., max_depth, max_iterations, order > 0 ? int(corner) : -1);
 			}
 
-			/// The first t with det J <= threshold: minimize t on the leaves m of det (h its handle)
-			/// and t (its handle t; leaves(det, variable<SpaceTime, 1, 0>()), det marked with its
-			/// known zero or not): the objective is the coordinate of the last factor, which
-			/// minimize eliminates.
-			template <typename Leaves, typename Handle, typename Time>
-			static ContinuousResult continuous_search(const Leaves &m, const Handle &h, const Time &t, const double threshold, const double gap, const unsigned max_depth, const unsigned max_iterations)
+			/// The first t with det J <= threshold: minimize t through miso's build entry on det (a
+			/// build's arguments -> det J over simplex x [0, 1], marked with its known zero or not)
+			/// and its inputs, the leaves det J and t (variable on the last factor): the objective
+			/// is the coordinate of the last factor, which minimize eliminates.
+			template <typename Det, typename Inputs>
+			static ContinuousResult continuous_search(const Det &det, const Inputs &inputs, const double threshold, const double gap, const unsigned max_depth, const unsigned max_iterations)
 			{
+				const auto build = [&det](const auto &...a) {
+					using I = typename std::common_type_t<std::remove_cvref_t<decltype(a)>...>::value_type; // the inputs' scalar: intervals, or block inputs
+					return miso2::leaves(det(a...), miso2::variable<SpaceTime, 1, 0, I>());
+				};
+				[[maybe_unused]] const auto [m, h, t] = std::apply(build, inputs);
 				miso2::Parameters params;
 				params.gap = gap;
 				params.maxDepth = max_depth;
@@ -341,7 +438,7 @@ namespace polyfem::validity
 				// t = 0 already), or a cap. An infeasible query, the step valid throughout, answers
 				// lower = upper = infinity.
 				params.requiredMinimum = 0;
-				const miso2::Result res = miso2::minimize(m, params, t, h <= threshold);
+				const miso2::Result res = miso2::minimize(build, inputs, params, t, h <= threshold);
 				ContinuousResult r;
 				r.lower = res.lower;
 				r.upper = res.upper;
@@ -366,9 +463,9 @@ namespace polyfem::validity
 				const double threshold, const double gap, const unsigned max_depth, const unsigned max_iterations)
 			{
 				check_gap(gap);
-				const auto det = miso2::jacobianDeterminant(moving_map(nodes, rest, rest, d0_lo, d0_hi, d1_lo, d1_hi));
-				auto [m, h, t] = miso2::leaves(det, miso2::variable<SpaceTime, 1, 0>());
-				return continuous_search(m, h, t, threshold, gap, max_depth, max_iterations);
+				const auto &ordering = node_order<Dim, Deg>(nodes);
+				const auto det = [&ordering](const auto &...a) { return dynamic_det(ordering, a...); };
+				return continuous_search(det, inputs(values(rest, rest), values(d0_lo, d0_hi), values(d1_lo, d1_hi)), threshold, gap, max_depth, max_iterations);
 			}
 
 			static ContinuousResult continuous_check_bernstein(
@@ -380,23 +477,27 @@ namespace polyfem::validity
 				check_gap(gap);
 				const unsigned corner = known_zero_corner(nodes, vertex, order);
 				check_sizes("control points", lo, hi, d0_lo, d0_hi, d1_lo, d1_hi);
-				const auto det = miso2::jacobianDeterminant(moving_map<miso2::Basis::Bernstein>(nodes, lo, hi, d0_lo, d0_hi, d1_lo, d1_hi));
-				auto [m, h, t] = miso2::leaves(miso2::degenerateAt(det, 0, corner, order), miso2::variable<SpaceTime, 1, 0>());
-				return continuous_search(m, h, t, 0., gap, max_depth, max_iterations);
+				const auto &ordering = node_order<Dim, Deg>(nodes);
+				const auto det = [&ordering, corner, order](const auto &...a) {
+					return miso2::degenerateAt(dynamic_det<miso2::Basis::Bernstein>(ordering, a...), 0, corner, order);
+				};
+				return continuous_search(det, inputs(values(lo, hi), values(d0_lo, d0_hi), values(d1_lo, d1_hi)), 0., gap, max_depth, max_iterations);
 			}
 
 			/// Cubic Bernstein enclosures of a map of this order (Deg <= 3) with coefficients in
 			/// [lo, hi]: Lagrange values unless bernstein, degree-elevated to 3.
-			static std::pair<Eigen::MatrixXd, Eigen::MatrixXd> cubic_bernstein(
+			static std::pair<Eigen::MatrixXd, Eigen::MatrixXd> degenerate_bernstein(
 				const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &nodes3, const bool bernstein,
 				const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi)
 			{
 				static_assert(Deg <= 3, "a map of order at most 3 is elevated to a cubic");
 				using Cubic = miso2::Polynomial<Space, 3>;
+				const auto &ordering = node_order<Dim, Deg>(nodes);
 				const auto &ordering3 = node_order<Dim, 3>(nodes3);
 				constexpr unsigned N3 = n_nodes<Dim, 3>;
 				check_sizes("coefficient enclosures", lo, hi);
-				const std::array<Map, Dim> p = bernstein ? map<miso2::Basis::Bernstein>(nodes, values(lo, hi)) : map(nodes, values(lo, hi));
+				const Values v = values(lo, hi);
+				const std::array<Map, Dim> p = bernstein ? map<miso2::Basis::Bernstein>(ordering, v) : map(ordering, v);
 				Eigen::MatrixXd out_lo(N3, Dim), out_hi(N3, Dim);
 				for (unsigned c = 0; c < Dim; ++c)
 				{
@@ -579,14 +680,14 @@ namespace polyfem::validity
 		});
 	}
 
-	std::pair<Eigen::MatrixXd, Eigen::MatrixXd> cubic_bernstein_enclosure(
+	std::pair<Eigen::MatrixXd, Eigen::MatrixXd> degenerate_bernstein_enclosure(
 		const int dim, const int order, const bool bernstein,
 		const Eigen::MatrixXd &local_nodes,
 		const Eigen::MatrixXd &local_nodes3,
 		const Eigen::MatrixXd &coeffs_lo, const Eigen::MatrixXd &coeffs_hi)
 	{
 		return dispatch_cubic(dim, order, [&](auto element) {
-			return decltype(element)::cubic_bernstein(local_nodes, local_nodes3, bernstein, coeffs_lo, coeffs_hi);
+			return decltype(element)::degenerate_bernstein(local_nodes, local_nodes3, bernstein, coeffs_lo, coeffs_hi);
 		});
 	}
 } // namespace polyfem::validity

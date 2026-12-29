@@ -724,7 +724,7 @@ namespace polyfem::utils
 					}
 				}
 			}
-			return validity::cubic_bernstein_enclosure(dim, q, is_bernstein(gbs, dim, q), nodes, control_point_nodes(dim, 3), lo, hi);
+			return validity::degenerate_bernstein_enclosure(dim, q, is_bernstein(gbs, dim, q), nodes, control_point_nodes(dim, 3), lo, hi);
 		}
 	} // namespace
 #endif

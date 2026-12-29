@@ -62,9 +62,11 @@ namespace polyfem
 			/// check if the element is flipped
 			bool is_geom_mapping_positive(const bool is_volume, const basis::ElementBases &gbasis) const;
 
-			/// Reference-space det J of the deformed map at the quadrature
-			/// points, evaluated as the conservative checks see it (see
-			/// utils::robust_evaluate_jacobian).
+			/// det J of the deformed map at the quadrature points, from the
+			/// control points the conservative checks certify (Lagrange values,
+			/// or a degenerate mesh's Bernstein enclosure), enclosed by miso and
+			/// clipped: the midpoint of the positive part of the enclosure, NaN
+			/// where it is certainly non-positive (utils::robust_evaluate_jacobian).
 			/// @param disp The full displacement; a one-column MatrixXd (as in
 			/// NonLinearAssemblerData) binds without a copy.
 			Eigen::VectorXd eval_deformed_jacobian_determinant(const Eigen::Ref<const Eigen::VectorXd> &disp) const;
