@@ -981,7 +981,7 @@ namespace polyfem::varform
 			mesh_.get(), &boundary_.total_local_boundary,
 			args["boundary_conditions"]["periodic"], /*fe_space_id=*/-1);
 
-		if (is_conservative(check_inversion))
+		if (check_inversion == ElementInversionCheck::Conservative)
 		{
 			// The energy evaluates det J from the same control points the checks see
 			// (ElementAssemblyValues::eval_deformed_jacobian_determinant); compute

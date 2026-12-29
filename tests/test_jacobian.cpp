@@ -625,7 +625,7 @@ TEST_CASE("jacobian-energy-sees-checked-control-points", "[jacobian]")
 		for (int order = 1; order <= max_order; ++order)
 		{
 			CAPTURE(dim, order);
-			auto state = get_state(dim, "NeoHookean", order, "ConservativeStatic");
+			auto state = get_state(dim, "NeoHookean", order, "Conservative");
 			const auto debug = test::VarFormTestAccess::debug_data(*state->variational_formulation);
 			std::vector<basis::ElementBases> bases = *debug.bases;
 			const std::vector<basis::ElementBases> &gbases = *debug.geometry_bases;
