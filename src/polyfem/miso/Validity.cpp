@@ -9,7 +9,7 @@
 // Both run through miso's build entries (Relaunch.hpp): the formulation is a build function
 // from its inputs (the nodal values or Bernstein coefficients, and the displacements) to the
 // leaves, so a box whose precision runs out in doubles can be rebuilt in block floating point
-// and decided there (the limb level, below; at the default 0 such a box is reported
+// and decided there (the relaunch levels, below; at the default 0 such a box is reported
 // unresolved). This is the same formulation as miso's examples/cgv.cpp, with polyfem's
 // node order mapped onto miso's Bernstein lattice from the node coordinates (miso's
 // NodeOrder). An element with a collapsed corner declares det J's known zero there
@@ -42,14 +42,15 @@ namespace polyfem::validity
 
 		constexpr double inf = std::numeric_limits<double>::infinity();
 
-/// The limb level of the checks (POLYFEM_MISO_LIMB_LEVELS, a CMake cache variable): how many
-/// times a box whose precision runs out in doubles is rebuilt in block floating point, the
-/// precision doubled each time (miso's precision relaunch, at most relaunch::limbLevels). At
-/// 0 such a box is reported unresolved. Every level lengthens this unit's compile considerably.
-#ifndef POLYFEM_MISO_LIMB_LEVELS
-#define POLYFEM_MISO_LIMB_LEVELS 0
+/// The relaunch levels of the checks (POLYFEM_MISO_RELAUNCH_LEVELS, a CMake cache variable):
+/// how many times a box whose precision runs out in doubles is rebuilt in block floating
+/// point, the precision doubled each time (miso's precision relaunch, at most
+/// relaunch::limbLevels). At 0 such a box is reported unresolved. Every level lengthens this
+/// unit's compile considerably.
+#ifndef POLYFEM_MISO_RELAUNCH_LEVELS
+#define POLYFEM_MISO_RELAUNCH_LEVELS 0
 #endif
-		constexpr unsigned limb_levels = POLYFEM_MISO_LIMB_LEVELS;
+		constexpr unsigned relaunch_levels = POLYFEM_MISO_RELAUNCH_LEVELS;
 
 		std::string element_name(const int dim, const int order)
 		{
@@ -92,21 +93,6 @@ namespace polyfem::validity
 			return ordering;
 		}
 
-		/// miso's corner index of polyfem node `vertex`, which must be a vertex of the
-		/// simplex: the index of the barycentric coordinate that is 1 there (c < Dim the
-		/// Cartesian vertex e_c, c = Dim the origin).
-		template <unsigned Dim, unsigned Deg>
-		unsigned corner_of(const Eigen::MatrixXd &nodes, const int vertex)
-		{
-			const auto &ordering = node_order<Dim, Deg>(nodes);
-			if (vertex < 0 || static_cast<unsigned>(vertex) >= n_nodes<Dim, Deg>)
-				throw std::invalid_argument("validity: no node " + std::to_string(vertex) + " in a " + element_name(Dim, Deg));
-			const unsigned c = ordering.vertex(static_cast<unsigned>(vertex));
-			if (c == ~0u)
-				throw std::invalid_argument("validity: node " + std::to_string(vertex) + " of a " + element_name(Dim, Deg) + " is not a vertex, so it cannot carry a known zero");
-			return c;
-		}
-
 		/// The first Dim entries of a miso witness as a row vector.
 		template <unsigned Dim>
 		Eigen::RowVectorXd point(const std::array<double, miso2::maxDimension> &w)
@@ -122,7 +108,7 @@ namespace polyfem::validity
 		/// function from its inputs (the nodal values or Bernstein coefficients and the
 		/// displacements, one std::array<Interval, N> per coordinate each) to the leaves, generic in
 		/// the inputs' type, so a box whose precision runs out in doubles can be rebuilt in block
-		/// floating point (limb_levels times at most) and decided there, the sums of the inputs
+		/// floating point (relaunch_levels times at most) and decided there, the sums of the inputs
 		/// exact.
 		template <unsigned Dim, unsigned Deg>
 		struct Element
@@ -182,10 +168,12 @@ namespace polyfem::validity
 				return std::tuple_cat(std::apply([](const auto &...coordinate) { return std::tuple{coordinate...}; }, v)...);
 			}
 
-			/// A build's arguments, K sets of Dim coordinate arrays (intervals, or miso's block
-			/// inputs, all of one type), as K arrays of Dim.
+			/// A build's arguments, which miso passes flat (K sets of Dim coordinate arrays, one
+			/// std::array per coordinate, of intervals or of miso's BlockInput, the values a
+			/// relaunch level rebuilds in block floating point; all of one type), regrouped as K
+			/// arrays of Dim.
 			template <unsigned K, typename... A>
-			static auto split(const A &...a)
+			static auto coordinate_sets(const A &...a)
 			{
 				static_assert(sizeof...(A) == K * Dim, "a build takes Dim coordinate arrays per set of values");
 				using Array = std::common_type_t<A...>;
@@ -198,7 +186,8 @@ namespace polyfem::validity
 			}
 
 			/// The map with these values at polyfem's nodes, one array per coordinate (intervals, or
-			/// block inputs, whose type picks the storage): the Lagrange interpolant of nodal values,
+			/// miso's BlockInput, whose type picks the storage: block floating point at a relaunch
+			/// level): the Lagrange interpolant of nodal values,
 			/// or the polynomial with these Bernstein coefficients (miso's polynomialMap, which
 			/// permutes the values onto its lattice with the node order).
 			template <miso2::Basis B = miso2::Basis::Lagrange, typename V>
@@ -222,7 +211,7 @@ namespace polyfem::validity
 			template <miso2::Basis B = miso2::Basis::Lagrange, typename... A>
 			static auto static_det(const Order &ordering, const A &...a)
 			{
-				const auto v = split<2>(a...);
+				const auto v = coordinate_sets<2>(a...);
 				return miso2::jacobianDeterminant(sum(map<B>(ordering, v[0]), map<B>(ordering, v[1])));
 			}
 
@@ -231,13 +220,14 @@ namespace polyfem::validity
 			template <miso2::Basis B = miso2::Basis::Lagrange, typename... A>
 			static auto dynamic_det(const Order &ordering, const A &...a)
 			{
-				const auto v = split<3>(a...);
+				const auto v = coordinate_sets<3>(a...);
 				const auto rest = map<B>(ordering, v[0]);
 				return miso2::jacobianDeterminant(miso2::lerp(sum(rest, map<B>(ordering, v[1])), sum(rest, map<B>(ordering, v[2]))));
 			}
 
-			/// The polynomial a build's det J is: itself, or the one its known zero is declared on
-			/// (miso's Degenerate).
+			/// The polynomial of a build's det J: the det J itself when the build returns a plain
+			/// polynomial, or its member p when it returns miso's Degenerate (a polynomial p with its
+			/// known zero at, from degenerateAt).
 			template <typename D>
 			static const auto &polynomial_of(const D &det)
 			{
@@ -353,7 +343,7 @@ namespace polyfem::validity
 				params.findOne = true;
 				params.maxDepth = max_depth;
 				params.maxIterations = max_iterations;
-				const auto s = miso2::solve<limb_levels>(build, inputs, params, h <= threshold);
+				const auto s = miso2::solve<relaunch_levels>(build, inputs, params, h <= threshold);
 				r.boxes = s.boxes;
 				if (s.found)
 				{
@@ -410,11 +400,21 @@ namespace polyfem::validity
 			}
 
 			/// The corner of the known zero of det J declared by a DegenerateMesh element
-			/// (Validity.hpp): that of polyfem node `vertex` when order > 0; order 0 is no known
-			/// zero, whatever `vertex` (degenerateAt with order 0 runs the same search unmarked).
+			/// (Validity.hpp): miso's corner index of polyfem node `vertex`, which must be a vertex
+			/// of the simplex (NodeOrder::vertex: the index of the barycentric coordinate that is 1
+			/// there, c < Dim the Cartesian vertex e_c, c = Dim the origin), when order > 0; order 0
+			/// is no known zero, whatever `vertex` (degenerateAt with order 0 runs the same search
+			/// unmarked).
 			static unsigned known_zero_corner(const Eigen::MatrixXd &nodes, const int vertex, const unsigned order)
 			{
-				return order > 0 ? corner_of<Dim, Deg>(nodes, vertex) : 0;
+				if (order == 0)
+					return 0;
+				if (vertex < 0 || static_cast<unsigned>(vertex) >= n_nodes<Dim, Deg>)
+					throw std::invalid_argument("validity: no node " + std::to_string(vertex) + " in a " + element_name(Dim, Deg) + " to carry the known zero");
+				const unsigned corner = node_order<Dim, Deg>(nodes).vertex(static_cast<unsigned>(vertex));
+				if (corner == ~0u)
+					throw std::invalid_argument("validity: node " + std::to_string(vertex) + " of a " + element_name(Dim, Deg) + " is not a vertex, so it cannot carry a known zero");
+				return corner;
 			}
 
 			static StaticResult static_check_bernstein(const Eigen::MatrixXd &nodes, const Eigen::MatrixXd &lo, const Eigen::MatrixXd &hi, const Eigen::MatrixXd &disp, const int vertex, const unsigned order, const unsigned max_depth, const unsigned max_iterations)
@@ -436,7 +436,7 @@ namespace polyfem::validity
 			static ContinuousResult continuous_search(const Det &det, const Inputs &inputs, const double threshold, const double gap, const unsigned max_depth, const unsigned max_iterations)
 			{
 				const auto build = [&det](const auto &...a) {
-					using I = typename std::common_type_t<std::remove_cvref_t<decltype(a)>...>::value_type; // the inputs' scalar: intervals, or block inputs
+					using I = typename std::common_type_t<std::remove_cvref_t<decltype(a)>...>::value_type; // the inputs' scalar: intervals, or miso's BlockInput
 					return miso2::leaves(det(a...), miso2::variable<SpaceTime, 1, 0, I>());
 				};
 				[[maybe_unused]] const auto [m, h, t] = std::apply(build, inputs);
@@ -449,7 +449,7 @@ namespace polyfem::validity
 				// t = 0 already), or a cap. An infeasible query, the step valid throughout, answers
 				// lower = upper = infinity.
 				params.requiredMinimum = 0;
-				const miso2::Result res = miso2::minimize<limb_levels>(build, inputs, params, t, h <= threshold);
+				const miso2::Result res = miso2::minimize<relaunch_levels>(build, inputs, params, t, h <= threshold);
 				ContinuousResult r;
 				r.lower = res.lower;
 				r.upper = res.upper;
